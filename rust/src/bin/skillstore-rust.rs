@@ -14,6 +14,7 @@ Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
 Registry access: serve, token, revoke, mcp, tracked.
+  Optional loopback settings: serve --web-settings FILE [--private-read].
 Operations: service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
@@ -775,9 +776,20 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
     use skillstore_port::{access_tokens, mcp_local, native_service};
     match cmd {
         "serve" => {
-            let options = Options::parse(args, &["host", "port"], &["private-read"])?;
+            let options =
+                Options::parse(args, &["host", "port", "web-settings"], &["private-read"])?;
             options.arity(0, 0)?;
-            let port = listen_port(options.get("port").unwrap_or("8765"))?;
+            let port = if let Some(settings) = options.get("web-settings") {
+                if options.get("host").is_some() || options.get("port").is_some() {
+                    return Err(Failure::usage(
+                        "--web-settings conflicts with --host and --port",
+                    ));
+                }
+                skillstore_port::service::web_settings_port(std::path::Path::new(settings))
+                    .map_err(|error| Failure::usage(error.to_string()))?
+            } else {
+                listen_port(options.get("port").unwrap_or("8765"))?
+            };
             let name = options.get("host").unwrap_or("127.0.0.1");
             let host = if name.eq_ignore_ascii_case("localhost") {
                 std::net::Ipv4Addr::LOCALHOST.into()
@@ -1229,7 +1241,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             use skillstore_port::service::{self, Scope};
             let options = Options::parse(
                 args,
-                &["run-as", "listener-config"],
+                &["run-as", "listener-config", "web-settings"],
                 &["user", "system", "dry-run"],
             )?;
             options.arity(1, 1)?;
@@ -1255,13 +1267,14 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
             .map_err(|err| Failure::usage(err.to_string()))?;
             let config_home = env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from);
             let dry_run = options.get("dry-run").is_some();
-            let plan = service::install(
+            let plan = service::install_with_web_settings(
                 store.as_deref().map(std::path::Path::new),
                 scope,
                 options.get("run-as"),
                 &executable,
                 config_home.as_deref(),
                 dry_run,
+                options.get("web-settings").map(std::path::Path::new),
             )
             .map_err(|err| Failure::usage(err.to_string()))?;
             Ok(Some(json!({"path":plan.path,"unit":plan.unit,

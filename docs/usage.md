@@ -93,12 +93,36 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 `service install` writes one new service definition for the foreground registry
 listener. It uses an explicit absolute existing `--store` directory, or the
 operator-provisioned system listener manifest described below, and
-runs `serve --host 127.0.0.1 --port 8765 --private-read`. It does **not**
+runs `serve --host 127.0.0.1 --port 8765 --private-read` by default. It does **not**
 initialize, open, or create a registry, put tokens or other secrets in the
 unit, or start the service. Create and administer the registry
 separately. The installer resolves the installed canonical executable (including
 a uv symlink) and refuses an unavailable or unsafe launch target instead of
 writing a unit that cannot start.
+
+#### Optional listener port
+
+With a current-source native executable, save a host-owned JSON file such as
+`/absolute/path/to/web-settings.json` with an unused port between 1024 and 65535.
+
+```json
+{"schema_version":1,"product":"skillstore","listen_port":8767}
+```
+
+```sh
+soulsteads-skillstore --store /absolute/path/to/registry \
+  serve --web-settings /absolute/path/to/web-settings.json --private-read
+soulsteads-skillstore --store /absolute/path/to/registry \
+  service install --user --dry-run --web-settings /absolute/path/to/web-settings.json
+```
+
+The file selects the IPv4 loopback port. Use either `--web-settings` or explicit
+`--host` and `--port` flags for foreground serving. A new service can pin the
+settings path by installing the reviewed definition without `--dry-run`.
+For an existing unit, review the new definition and update the unit or agent
+configuration deliberately. Its service account needs read access to the
+settings file. Later port edits take effect at restart. Update any proxy,
+clients, or Manager health port enrollment to match.
 
 ### macOS launchd
 

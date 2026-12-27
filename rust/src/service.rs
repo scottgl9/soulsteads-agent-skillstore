@@ -60,6 +60,55 @@ fn io_step(step: &'static str) -> impl FnOnce(Errno) -> ServiceError {
     move |error| ServiceError::Io(step, error.into())
 }
 
+const MAX_WEB_SETTINGS_BYTES: u64 = 4096;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSettings {
+    schema_version: u8,
+    product: WebSettingsProduct,
+    listen_port: u16,
+}
+
+#[derive(serde::Deserialize)]
+enum WebSettingsProduct {
+    #[serde(rename = "skillstore")]
+    Skillstore,
+}
+
+pub fn web_settings_port(path: &Path) -> Result<u16, ServiceError> {
+    let fd = fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| ServiceError::Usage("cannot open the web settings file"))?;
+    let stat = fs::fstat(&fd).map_err(io_step("inspect web settings"))?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(ServiceError::Usage("web settings must be a regular file"));
+    }
+    let mut data = Vec::new();
+    File::from(fd)
+        .take(MAX_WEB_SETTINGS_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|error| ServiceError::Io("read web settings", error))?;
+    if data.len() as u64 > MAX_WEB_SETTINGS_BYTES {
+        return Err(ServiceError::Usage("web settings exceed 4096 bytes"));
+    }
+    let WebSettings {
+        schema_version,
+        product: WebSettingsProduct::Skillstore,
+        listen_port,
+    } = serde_json::from_slice(&data)
+        .map_err(|_| ServiceError::Usage("invalid Skillstore web settings"))?;
+    if schema_version != 1 || listen_port < 1024 {
+        return Err(ServiceError::Usage(
+            "web settings require schema version 1 and a port between 1024 and 65535",
+        ));
+    }
+    Ok(listen_port)
+}
+
 pub const SYSTEM_LISTENER_CONFIG: &str = "/etc/soulsteads/skillstore/listener.json";
 const MAX_MANIFEST_BYTES: usize = 4096;
 
@@ -320,21 +369,31 @@ fn home() -> Result<PathBuf, ServiceError> {
         ))
 }
 
-fn args<'a>(store: &'a Path, executable: &'a Path) -> Result<[&'a str; 9], ServiceError> {
+fn args<'a>(
+    store: &'a Path,
+    executable: &'a Path,
+    web_settings: Option<&'a Path>,
+) -> Result<Vec<&'a str>, ServiceError> {
     let invalid = ServiceError::Usage("service arguments must be non-empty printable paths");
-    let values = [
+    let mut values = vec![
         executable.to_str().ok_or(invalid)?,
         "--store",
         store.to_str().ok_or(ServiceError::Usage(
             "service arguments must be non-empty printable paths",
         ))?,
         "serve",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        "8765",
-        "--private-read",
     ];
+    if let Some(path) = web_settings {
+        values.extend([
+            "--web-settings",
+            path.to_str().ok_or(ServiceError::Usage(
+                "service arguments must be non-empty printable paths",
+            ))?,
+        ]);
+    } else {
+        values.extend(["--host", "127.0.0.1", "--port", "8765"]);
+    }
+    values.push("--private-read");
     if values
         .iter()
         .any(|value| value.is_empty() || value.chars().any(|c| c < ' ' || c == '\u{7f}'))
@@ -357,8 +416,17 @@ fn systemd_arg(value: &str) -> String {
     )
 }
 
-fn systemd(store: &Path, executable: &Path, account: Option<&str>) -> Result<String, ServiceError> {
-    let command = args(store, executable)?.map(systemd_arg).join(" ");
+fn systemd(
+    store: &Path,
+    executable: &Path,
+    account: Option<&str>,
+    web_settings: Option<&Path>,
+) -> Result<String, ServiceError> {
+    let command = args(store, executable, web_settings)?
+        .into_iter()
+        .map(systemd_arg)
+        .collect::<Vec<_>>()
+        .join(" ");
     let user = account
         .map(|name| format!("User={name}\n"))
         .unwrap_or_default();
@@ -370,9 +438,14 @@ fn systemd(store: &Path, executable: &Path, account: Option<&str>) -> Result<Str
     Ok(format!("[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\n{user}ExecStart={command}\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy={target}\n"))
 }
 
-fn launchd(store: &Path, executable: &Path, account: Option<&str>) -> Result<String, ServiceError> {
+fn launchd(
+    store: &Path,
+    executable: &Path,
+    account: Option<&str>,
+    web_settings: Option<&Path>,
+) -> Result<String, ServiceError> {
     let mut argv = String::new();
-    for arg in args(store, executable)? {
+    for arg in args(store, executable, web_settings)? {
         if arg.contains(['\u{fffe}', '\u{ffff}']) {
             return Err(ServiceError::Usage(
                 "service arguments must be representable in a launchd plist",
@@ -398,6 +471,25 @@ pub fn plan_install(
     executable: &Path,
     config_home: Option<&Path>,
 ) -> Result<ServicePlan, ServiceError> {
+    plan_install_with_web_settings(store, scope, run_as, executable, config_home, None)
+}
+
+fn plan_install_with_web_settings(
+    store: Option<&Path>,
+    scope: Scope,
+    run_as: Option<&str>,
+    executable: &Path,
+    config_home: Option<&Path>,
+    web_settings: Option<&Path>,
+) -> Result<ServicePlan, ServiceError> {
+    if let Some(settings) = web_settings {
+        if !settings.is_absolute() {
+            return Err(ServiceError::Usage(
+                "service install requires an absolute --web-settings path",
+            ));
+        }
+        web_settings_port(settings)?;
+    }
     let registry = store_path(store)?;
     let executable = launcher(executable)?;
     if scope == Scope::User && run_as.is_some() {
@@ -416,7 +508,7 @@ pub fn plan_install(
         };
         return Ok(ServicePlan {
             path: destination.join(format!("{LAUNCHD_LABEL}.plist")),
-            unit: launchd(&registry, &executable, account)?,
+            unit: launchd(&registry, &executable, account, web_settings)?,
         });
     }
     if !cfg!(target_os = "linux") {
@@ -445,7 +537,7 @@ pub fn plan_install(
     };
     Ok(ServicePlan {
         path: directory.join(UNIT_NAME),
-        unit: systemd(&registry, &executable, account)?,
+        unit: systemd(&registry, &executable, account, web_settings)?,
     })
 }
 
@@ -554,7 +646,26 @@ pub fn install(
     config_home: Option<&Path>,
     dry_run: bool,
 ) -> Result<ServicePlan, ServiceError> {
-    let plan = plan_install(store, scope, run_as, executable, config_home)?;
+    install_with_web_settings(store, scope, run_as, executable, config_home, dry_run, None)
+}
+
+pub fn install_with_web_settings(
+    store: Option<&Path>,
+    scope: Scope,
+    run_as: Option<&str>,
+    executable: &Path,
+    config_home: Option<&Path>,
+    dry_run: bool,
+    web_settings: Option<&Path>,
+) -> Result<ServicePlan, ServiceError> {
+    let plan = plan_install_with_web_settings(
+        store,
+        scope,
+        run_as,
+        executable,
+        config_home,
+        web_settings,
+    )?;
     if !dry_run {
         let root = geteuid().as_raw() == 0;
         match scope {
@@ -579,6 +690,39 @@ pub fn install(
 mod tests {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn web_settings_only_change_the_loopback_port_and_render_a_pinned_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join("web settings.json");
+        let registry = Path::new("/tmp/registry");
+        let executable = Path::new("/tmp/skillstore-rust");
+        stdfs::write(
+            &settings,
+            br#"{"schema_version":1,"product":"skillstore","listen_port":8767}"#,
+        )
+        .unwrap();
+        assert_eq!(web_settings_port(&settings).unwrap(), 8767);
+        let unit = systemd(registry, executable, None, Some(&settings)).unwrap();
+        assert!(unit.contains(&format!(
+            "\"serve\" \"--web-settings\" \"{}\" \"--private-read\"",
+            settings.display()
+        )));
+        assert!(!unit.contains("--host"));
+        let plist = launchd(registry, executable, None, Some(&settings)).unwrap();
+        assert!(plist.contains("<string>--web-settings</string>"));
+        assert!(plist.contains("<string>--private-read</string>"));
+
+        for invalid in [
+            br#"{"schema_version":1,"product":"workboard","listen_port":8767}"#.as_slice(),
+            br#"{"schema_version":1,"product":"skillstore","listen_port":0}"#.as_slice(),
+            br#"{"schema_version":1,"product":"skillstore","listen_port":8767,"host":"0.0.0.0"}"#
+                .as_slice(),
+        ] {
+            stdfs::write(&settings, invalid).unwrap();
+            assert!(web_settings_port(&settings).is_err());
+        }
+    }
 
     #[test]
     fn listener_manifest_schema_and_explicit_store_precedence() {
@@ -656,9 +800,9 @@ mod tests {
     fn synthetic_plans_match_python_bytes() {
         let store = Path::new("/tmp/store & $demo% \"v\"");
         let executable = Path::new("/tmp/soulsteads-router");
-        assert_eq!(systemd(store, executable, None).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n");
-        assert_eq!(systemd(store, executable, Some("store-user")).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nUser=store-user\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=multi-user.target\n");
-        assert_eq!(launchd(store, executable, None).unwrap(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>org.soulsteads.skillstore</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/soulsteads-router</string>\n\t\t<string>--store</string>\n\t\t<string>/tmp/store &amp; $demo% \"v\"</string>\n\t\t<string>serve</string>\n\t\t<string>--host</string>\n\t\t<string>127.0.0.1</string>\n\t\t<string>--port</string>\n\t\t<string>8765</string>\n\t\t<string>--private-read</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n</dict>\n</plist>\n");
+        assert_eq!(systemd(store, executable, None, None).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=default.target\n");
+        assert_eq!(systemd(store, executable, Some("store-user"), None).unwrap(), "[Unit]\nDescription=Soulsteads Agent Skillstore private registry listener\nAfter=network.target\n\n[Service]\nType=simple\nUser=store-user\nExecStart=\"/tmp/soulsteads-router\" \"--store\" \"/tmp/store & $$demo%% \\\"v\\\"\" \"serve\" \"--host\" \"127.0.0.1\" \"--port\" \"8765\" \"--private-read\"\nRestart=on-failure\nRestartSec=5s\nNoNewPrivileges=true\nPrivateTmp=true\n\n[Install]\nWantedBy=multi-user.target\n");
+        assert_eq!(launchd(store, executable, None, None).unwrap(), "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>org.soulsteads.skillstore</string>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/soulsteads-router</string>\n\t\t<string>--store</string>\n\t\t<string>/tmp/store &amp; $demo% \"v\"</string>\n\t\t<string>serve</string>\n\t\t<string>--host</string>\n\t\t<string>127.0.0.1</string>\n\t\t<string>--port</string>\n\t\t<string>8765</string>\n\t\t<string>--private-read</string>\n\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n</dict>\n</plist>\n");
     }
 
     #[test]

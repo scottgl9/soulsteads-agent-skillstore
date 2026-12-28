@@ -51,6 +51,9 @@ This installs the CLI without a service, like [Homebrew](docs/release-channels.m
 
 [Check your installed version](docs/quickstart.md#install-the-stable-release). The Python `--version` option is available in newer source builds; the pinned v0.3.0 release predates it.
 
+For the Linux desktop app and `service` lifecycle commands, [install Skillstore
+from this source checkout](docs/quickstart.md#install-from-source).
+
 [Start your own private registry](docs/quickstart.md#start-your-own-registry) · [Add your first skill](docs/quickstart.md#quickstart)
 
 ## Guides

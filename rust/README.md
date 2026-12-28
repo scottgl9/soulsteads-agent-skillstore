@@ -22,9 +22,44 @@ Browser sessions are process-local: a restart requires a new sign-in, and
 revoking the underlying token also ends its sessions. Browser session
 credentials are limited to the dedicated browser endpoints; regular bearer
 RPC and MCP do not accept that cookie. MCP stdio and Streamable HTTP both use the
-official Rust SDK, with Skillstore handling its own permission checks. The
-service command renders or writes configuration without starting a user
-service.
+official Rust SDK, with Skillstore handling its own permission checks.
+`service install` writes the user service definition. `service start` starts
+the listener.
+
+## Run the Linux user service and desktop app
+
+Build from this checkout as above and install the `skillstore-rust` executable:
+
+```sh
+install -d "$HOME/.local/bin"
+install -m 755 rust/target/debug/skillstore-rust "$HOME/.local/bin/skillstore-rust"
+skillstore_cli="$HOME/.local/bin/skillstore-rust"
+```
+
+Choose the Rust candidate for a separate private registry. Skillstore's Python
+and Rust CLIs use the same user service unit name. Run these commands in a user
+session where that unit name is available:
+
+```sh
+state="$HOME/.soulsteads/skillstore-rust"
+(
+  umask 077
+  mkdir -p "$state"
+  "$skillstore_cli" init "$state/registry" --reviewer local-reviewer
+  "$skillstore_cli" --store "$state/registry" --kind human token local-reviewer \
+    --token-file "$state/reviewer.token"
+  "$skillstore_cli" --store "$state/registry" service install --user
+)
+"$skillstore_cli" service start
+"$skillstore_cli" service status
+```
+
+[Install the Linux desktop app from the Platform checkout](../docs/usage.md#open-the-linux-desktop-app),
+then run `"$skillstore_cli" app`. Enter the token from `$state/reviewer.token`.
+You can give `service install` an alternate loopback port through the
+[versioned web settings file](../docs/usage.md#open-the-linux-desktop-app).
+The `app` command follows that listener unless you set a desktop preference or
+pass an explicit port.
 
 ## Qualification
 

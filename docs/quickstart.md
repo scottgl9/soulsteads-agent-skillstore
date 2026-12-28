@@ -112,14 +112,49 @@ From a checkout of the revision you want to try, with Python 3.11 or later:
 
 ```sh
 uv tool install .
+skillstore_cli="$(uv tool dir --bin)/soulsteads-skillstore"
+"$skillstore_cli" app --help
 ```
 
-Alternatively, run `python3 -m pip install .` in an activated virtual environment.
-No model account or harness is needed for the quickstart.
+Alternatively, run `python3 -m pip install .` in an activated virtual environment
+and set `skillstore_cli` to that environment's `soulsteads-skillstore` executable.
+`app --help` verifies that you selected the source CLI. A registry can run with
+no model account or harness.
 
 The canonical command is `soulsteads-skillstore`. `skillstore` remains an
 explicit compatibility alias for existing Hermes and MCP configurations; update
 new scripts and service units to the canonical name.
+
+### Start the source-built Linux user service and desktop app
+
+From the Skillstore source checkout, run these commands in your systemd user
+session. Use the `skillstore_cli` path from the source installation.
+
+```sh
+bash install.sh --prepare-service --installed-cli "$skillstore_cli"
+"$skillstore_cli" service enable
+"$skillstore_cli" service start
+"$skillstore_cli" service status
+```
+
+The first command creates an empty private registry and separate agent and
+reviewer token files. It prints their locations and keeps existing installations
+intact. To open a native window, [build and install the Linux desktop app](usage.md#open-the-linux-desktop-app)
+from a separate Soulsteads Platform source checkout. Then run:
+
+```sh
+"$skillstore_cli" app
+```
+
+Enter the reviewer token from the file printed by the installer. The default
+local catalog is available at `http://127.0.0.1:8765/`. If the desktop window
+shows a connection error, run `"$skillstore_cli" service status` and check the
+[port selection and overrides](usage.md#open-the-linux-desktop-app). The
+[service commands](usage.md#control-the-user-listener) cover stopping, restarting,
+and removing the unit while retaining registry data and credentials.
+
+To build the optional Rust candidate, see [Run the Linux user service and
+desktop app](../rust/README.md#run-the-linux-user-service-and-desktop-app).
 
 ### Debian package
 

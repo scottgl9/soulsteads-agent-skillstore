@@ -183,29 +183,45 @@ const browserSessionKey = 'skillstore-session-selector';
 const desktopSession = location.protocol === 'http:' && location.hostname === '127.0.0.1'
   && /^\d+$/.test(location.port) && Number(location.port) >= 1024
   && navigator.userAgent.endsWith(' SoulsteadsDesktop/skillstore');
-function savedSelector(value) {
+let memorySelector = null;
+function tabSelector() {
+  try { return sessionStorage.getItem(browserSessionKey); }
+  catch { return memorySelector; }
+}
+function setTabSelector(value) {
+  memorySelector = value;
   try {
-    if (desktopSession) {
-      if (value === undefined) {
-        const saved = localStorage.getItem(browserSessionKey);
-        if (saved) return saved;
-        const previous = sessionStorage.getItem(browserSessionKey);
-        if (/^[A-Za-z0-9_-]{32}$/.test(previous || '')) {
-          localStorage.setItem(browserSessionKey, previous);
-          sessionStorage.removeItem(browserSessionKey);
-        }
-        return previous;
-      }
-      if (value === null) { localStorage.removeItem(browserSessionKey); sessionStorage.removeItem(browserSessionKey); }
-      else { localStorage.setItem(browserSessionKey, value); sessionStorage.removeItem(browserSessionKey); }
-      return;
-    }
-  } catch { /* Fall back to this tab if persistent storage is unavailable. */ }
-  try {
-    if (value === undefined) return sessionStorage.getItem(browserSessionKey);
     if (value === null) sessionStorage.removeItem(browserSessionKey);
     else sessionStorage.setItem(browserSessionKey, value);
-  } catch { /* Browser storage can be disabled. */ }
+  } catch { /* Keep the selector in memory when tab storage is unavailable. */ }
+}
+function savedSelector(value) {
+  const pinned = tabSelector();
+  if (!desktopSession) {
+    if (value === undefined) return pinned;
+    setTabSelector(value);
+    return;
+  }
+  if (value === undefined) {
+    if (pinned !== null) {
+      // Migrate a live desktop tab from before profile persistence without
+      // replacing a selector that another window has since established.
+      try { if (/^[A-Za-z0-9_-]{32}$/.test(pinned) && !localStorage.getItem(browserSessionKey)) localStorage.setItem(browserSessionKey, pinned); } catch {}
+      return pinned;
+    }
+    let saved = '';
+    try { const candidate = localStorage.getItem(browserSessionKey); if (/^[A-Za-z0-9_-]{32}$/.test(candidate || '')) saved = candidate; } catch {}
+    // Pin even an empty result so an existing window cannot adopt another
+    // window's later sign-in.
+    setTabSelector(saved);
+    return saved;
+  }
+  setTabSelector(value === null ? '' : value);
+  try {
+    if (value === null) {
+      if (pinned && localStorage.getItem(browserSessionKey) === pinned) localStorage.removeItem(browserSessionKey);
+    } else localStorage.setItem(browserSessionKey, value);
+  } catch { /* The current tab remains usable without profile storage. */ }
 }
 function browserRequest(action, selector, options = {}) {
   const { headers, ...rest } = options;

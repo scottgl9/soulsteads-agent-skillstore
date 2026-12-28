@@ -53,6 +53,10 @@ enter the reviewer token, and choose **Connect**. Start adding your own
 skills; the registry is empty. Existing registries and services are never
 overwritten.
 
+With a current-source CLI and the [installed Linux desktop app](usage.md#open-the-linux-desktop-app),
+run `soulsteads-skillstore app`. Use the same reviewer token file in the desktop
+window. The agent token is for submitting and installing skills.
+
 ### Prepare only, or run without systemd
 
 To prepare the registry and unit without starting systemd, run:

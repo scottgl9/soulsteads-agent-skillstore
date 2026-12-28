@@ -8,6 +8,14 @@ import struct
 import subprocess
 import sys
 import tarfile
+import tempfile
+
+
+def open_executable(archive, path, executable):
+    members = [member for member in archive if member.name == executable]
+    if len(members) != 1 or not members[0].isfile() or not members[0].mode & 0o100:
+        raise SystemExit(f"{path.name}: expected one executable file at {executable}")
+    return archive.extractfile(members[0])
 
 
 def check_macos_executable(path, command, expected_cpu):
@@ -15,16 +23,38 @@ def check_macos_executable(path, command, expected_cpu):
     # A version check alone can succeed under Rosetta on an ARM runner.
     executable = f"{path.name.removesuffix('.tar.gz')}/bin/{command}"
     with tarfile.open(path, "r:gz") as archive:
-        members = [member for member in archive if member.name == executable]
-        if len(members) != 1 or not members[0].isfile() or not members[0].mode & 0o100:
-            raise SystemExit(f"{path.name}: expected one executable file at {executable}")
-        with archive.extractfile(members[0]) as binary:
+        with open_executable(archive, path, executable) as binary:
             header = binary.read(32)
     if len(header) != 32:
         raise SystemExit(f"{path.name}: incomplete Mach-O header")
     magic, cpu, _, filetype = struct.unpack_from("<4I", header)
     if magic != 0xFEEDFACF or cpu != expected_cpu or filetype != 2:  # MH_MAGIC_64, MH_EXECUTE
         raise SystemExit(f"{path.name}: expected a matching 64-bit Mach-O executable")
+
+
+def check_linux_pair(path, deb, package, command, arch, expected_cpu):
+    executable = f"{path.name.removesuffix('.tar.gz')}/bin/{command}"
+    with tarfile.open(path, "r:gz") as archive, open_executable(archive, path, executable) as binary:
+        header = binary.read(64)
+        if len(header) != 64 or not header.startswith(b"\x7fELF\x02\x01\x01"):
+            raise SystemExit(f"{path.name}: expected a little-endian ELF64 header")
+        filetype, cpu, version = struct.unpack_from("<HHI", header, 16)
+        # Rust ships position-independent executables (ET_DYN) as well as ET_EXEC.
+        if filetype not in (2, 3) or cpu != expected_cpu or version != 1:
+            raise SystemExit(f"{path.name}: expected a matching {arch} ELF executable")
+        binary.seek(0)
+        expected = hashlib.file_digest(binary, "sha256").digest()
+
+    if subprocess.check_output(["dpkg-deb", "-f", deb, "Architecture"], text=True).strip() != arch:
+        raise SystemExit(f"{deb.name}: expected Debian architecture {arch}")
+    # Inspect the package data without installing or executing anything.
+    with tempfile.TemporaryFile() as data:
+        subprocess.run(["dpkg-deb", "--fsys-tarfile", deb], stdout=data, check=True)
+        data.seek(0)
+        with tarfile.open(fileobj=data) as archive:
+            with open_executable(archive, deb, f"./usr/lib/{package}/bin/{command}") as binary:
+                if hashlib.file_digest(binary, "sha256").digest() != expected:
+                    raise SystemExit(f"{deb.name}: executable differs from {path.name}")
 
 
 channel, tag, staging, output = sys.argv[1:]
@@ -63,6 +93,10 @@ if channel in ("native", "rust"):
     by_name = {entry.name: entry for entry in files}
     for arch, cpu in (("arm64", 0x0100000C), ("x86_64", 0x01000007)):
         check_macos_executable(by_name[f"{name}-{version}-macos-{arch}.tar.gz"], command, cpu)
+    for arch, cpu in (("amd64", 62), ("arm64", 183)):  # EM_X86_64, EM_AARCH64
+        archive = by_name[f"{name}-{version}-linux-{arch}.tar.gz"]
+        deb = by_name[f"{name}_{deb_filename_version}_{arch}.deb"]
+        check_linux_pair(archive, deb, name, command, arch, cpu)
 output.mkdir()
 for entry in files:
     shutil.copyfile(entry, output / entry.name)

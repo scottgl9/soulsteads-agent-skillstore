@@ -20,11 +20,40 @@ PLATFORMS = ("linux-amd64", "linux-arm64", "macos-arm64", "macos-x86_64")
 
 def macos_archive(path, command, cpu, *, magic=0xFEEDFACF, filetype=2, size=32, mode=0o755):
     header = struct.pack("<8I", magic, cpu, 0, filetype, 0, 0, 0, 0)[:size]
+    write_archive(path, command, header, mode)
+
+
+def write_archive(path, command, header, mode=0o755):
     member = tarfile.TarInfo(f"{path.name.removesuffix('.tar.gz')}/bin/{command}")
     member.mode = mode
     member.size = len(header)
     with tarfile.open(path, "w:gz") as archive:
         archive.addfile(member, io.BytesIO(header))
+
+
+def elf(cpu):
+    # Little-endian ELF64 PIE, like the native Rust release builds.
+    return struct.pack("<16sHHI40x", b"\x7fELF\x02\x01\x01", 3, cpu, 1)
+
+
+def linux_pair(staging, package, version, command, arch, data, *, control_arch=None, deb_data=None):
+    archive = staging / f"{package}-{version}-linux-{arch}.tar.gz"
+    deb = staging / f"{package}_{version.replace('-', '.', 1)}_{arch}.deb"
+    write_archive(archive, command, data)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "DEBIAN").mkdir()
+        (root / "DEBIAN").chmod(0o755)
+        (root / "DEBIAN/control").write_text(
+            f"Package: {package}\nVersion: {version.replace('-', '~', 1)}\nArchitecture: {control_arch or arch}\n"
+            "Maintainer: Test <test@example.org>\nDescription: Collector fixture\n"
+        )
+        binary = root / "usr/lib" / package / "bin" / command
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(data if deb_data is None else deb_data)
+        binary.chmod(0o755)
+        subprocess.run(["dpkg-deb", "--build", root, deb], stdout=subprocess.DEVNULL, check=True, timeout=15)
+    return archive, deb
 
 
 class ReleaseDebianFilenameTests(unittest.TestCase):
@@ -132,6 +161,38 @@ esac
                     self.assertIn(target.name, result.stderr)
                     self.assertFalse(output.exists())
 
+    @unittest.skipUnless(shutil.which("dpkg-deb"), "Linux release collection requires dpkg-deb")
+    def test_reject_linux_archive_and_debian_mismatches_before_writing_pins(self):
+        for channel, package, tag, cli in (
+            ("rust", RUST, "rust-v1.2.3", "soulsteads-skillstore-rust"),
+            ("native", STABLE, "v1.2.3", "soulsteads-skillstore"),
+        ):
+            staging = self.work / channel / "artifacts"
+            staging.mkdir(parents=True)
+            macos_archive(staging / f"{package}-1.2.3-macos-arm64.tar.gz", cli, 0x0100000C)
+            macos_archive(staging / f"{package}-1.2.3-macos-x86_64.tar.gz", cli, 0x01000007)
+            for arch, cpu, other, other_cpu in (("amd64", 62, "arm64", 183), ("arm64", 183, "amd64", 62)):
+                linux_pair(staging, package, "1.2.3", cli, other, elf(other_cpu))
+                valid = elf(cpu)
+                for case, data, options in (
+                    ("wrong-cpu", elf(other_cpu), {}),
+                    ("wrong-format", bytes(64), {}),
+                    ("truncated", valid[:20], {}),
+                    ("not-executable", valid[:16] + b"\x01" + valid[17:], {}),
+                    ("wrong-control", valid, {"control_arch": other}),
+                    ("different-command", valid, {"deb_data": valid + b"extra"}),
+                ):
+                    with self.subTest(channel=channel, arch=arch, case=case):
+                        archive, deb = linux_pair(staging, package, "1.2.3", cli, arch, data, **options)
+                        output = self.work / f"{channel}-{arch}-{case}"
+                        result = subprocess.run(
+                            [sys.executable, ROOT / "scripts/collect-release.py", channel, tag, staging.parent, output],
+                            capture_output=True, text=True, timeout=15,
+                        )
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn((deb if options else archive).name, result.stderr)
+                        self.assertFalse(output.exists())
+
     def test_collector_manifest_uses_portable_debian_names(self):
         channels = (
             ("stable", "v0.3.0", STABLE, "0.3.0", {
@@ -153,7 +214,11 @@ esac
                 for filename in names:
                     (staging / filename).write_text(f"Fixture payload for {filename}\n")
                 if channel != "stable":
+                    if not shutil.which("dpkg-deb"):
+                        self.skipTest("Linux release collection requires dpkg-deb")
                     cli = "soulsteads-skillstore-rust" if channel == "rust" else "soulsteads-skillstore"
+                    linux_pair(staging, name, version, cli, "amd64", elf(62))
+                    linux_pair(staging, name, version, cli, "arm64", elf(183))
                     macos_archive(staging / f"{name}-{version}-macos-arm64.tar.gz", cli, 0x0100000C)
                     macos_archive(staging / f"{name}-{version}-macos-x86_64.tar.gz", cli, 0x01000007)
                 output = self.work / f"{channel}-collected"

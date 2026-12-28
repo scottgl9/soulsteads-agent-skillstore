@@ -1,11 +1,14 @@
-"""Verify release Debian filenames and the version used for Debian ordering."""
+"""Check Debian version naming and cross-platform release collection."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import platform
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -13,6 +16,15 @@ ROOT = Path(__file__).resolve().parents[1]
 STABLE = "soulsteads-agent-skillstore"
 RUST = f"{STABLE}-rust"
 PLATFORMS = ("linux-amd64", "linux-arm64", "macos-arm64", "macos-x86_64")
+
+
+def macos_archive(path, command, cpu, *, magic=0xFEEDFACF, filetype=2, size=32, mode=0o755):
+    header = struct.pack("<8I", magic, cpu, 0, filetype, 0, 0, 0, 0)[:size]
+    member = tarfile.TarInfo(f"{path.name.removesuffix('.tar.gz')}/bin/{command}")
+    member.mode = mode
+    member.size = len(header)
+    with tarfile.open(path, "w:gz") as archive:
+        archive.addfile(member, io.BytesIO(header))
 
 
 class ReleaseDebianFilenameTests(unittest.TestCase):
@@ -88,6 +100,38 @@ esac
                 self.assertNotEqual(result.returncode, 0)
                 self.assertRegex(result.stderr, "invalid channel tag|native stable must supersede")
 
+    def test_collector_rejects_invalid_macos_executables_before_writing_pins(self):
+        for channel, package, tag, cli in (
+            ("rust", RUST, "rust-v1.2.3", "soulsteads-skillstore-rust"),
+            ("native", STABLE, "v1.2.3", "soulsteads-skillstore"),
+        ):
+            staging = self.work / channel / "artifacts"
+            staging.mkdir(parents=True)
+            for arch in ("amd64", "arm64"):
+                (staging / f"{package}-1.2.3-linux-{arch}.tar.gz").touch()
+                (staging / f"{package}_1.2.3_{arch}.deb").touch()
+            arm = staging / f"{package}-1.2.3-macos-arm64.tar.gz"
+            intel = staging / f"{package}-1.2.3-macos-x86_64.tar.gz"
+            for index, (target, cpu, options) in enumerate((
+                (arm, 0x01000007, {}), (intel, 0x0100000C, {}),
+                (arm, 0x0100000C, {"magic": 0x464C457F}),
+                (arm, 0x0100000C, {"filetype": 6}),  # MH_DYLIB
+                (arm, 0x0100000C, {"size": 16}),
+                (arm, 0x0100000C, {"mode": 0o644}),
+            )):
+                with self.subTest(channel=channel, archive=target.name, options=options):
+                    macos_archive(arm, cli, 0x0100000C)
+                    macos_archive(intel, cli, 0x01000007)
+                    macos_archive(target, cli, cpu, **options)
+                    output = self.work / f"{channel}-invalid-{index}"
+                    result = subprocess.run(
+                        [sys.executable, ROOT / "scripts/collect-release.py", channel, tag, staging.parent, output],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(target.name, result.stderr)
+                    self.assertFalse(output.exists())
+
     def test_collector_manifest_uses_portable_debian_names(self):
         channels = (
             ("stable", "v0.3.0", STABLE, "0.3.0", {
@@ -108,6 +152,10 @@ esac
                 names = extras | {f"{name}-{version}-{target}.tar.gz" for target in PLATFORMS}
                 for filename in names:
                     (staging / filename).write_text(f"Fixture payload for {filename}\n")
+                if channel != "stable":
+                    cli = "soulsteads-skillstore-rust" if channel == "rust" else "soulsteads-skillstore"
+                    macos_archive(staging / f"{name}-{version}-macos-arm64.tar.gz", cli, 0x0100000C)
+                    macos_archive(staging / f"{name}-{version}-macos-x86_64.tar.gz", cli, 0x01000007)
                 output = self.work / f"{channel}-collected"
                 command = [sys.executable, ROOT / "scripts/collect-release.py", channel, tag, staging.parent]
                 subprocess.run([*command, output], check=True, timeout=15)

@@ -4,8 +4,28 @@ import hashlib
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
+import tarfile
+
+
+def check_macos_executable(path, command, expected_cpu):
+    # Our two macOS builds each ship a thin, little-endian mach_header_64.
+    # A version check alone can succeed under Rosetta on an ARM runner.
+    executable = f"{path.name.removesuffix('.tar.gz')}/bin/{command}"
+    with tarfile.open(path, "r:gz") as archive:
+        members = [member for member in archive if member.name == executable]
+        if len(members) != 1 or not members[0].isfile() or not members[0].mode & 0o100:
+            raise SystemExit(f"{path.name}: expected one executable file at {executable}")
+        with archive.extractfile(members[0]) as binary:
+            header = binary.read(32)
+    if len(header) != 32:
+        raise SystemExit(f"{path.name}: incomplete Mach-O header")
+    magic, cpu, _, filetype = struct.unpack_from("<4I", header)
+    if magic != 0xFEEDFACF or cpu != expected_cpu or filetype != 2:  # MH_MAGIC_64, MH_EXECUTE
+        raise SystemExit(f"{path.name}: expected a matching 64-bit Mach-O executable")
+
 
 channel, tag, staging, output = sys.argv[1:]
 staging, output = Path(staging), Path(output)
@@ -36,9 +56,15 @@ files = [entry for entry in staging.glob("*/*") if entry.is_file()]
 # Some local Debian builders emit a sidecar. The release has one manifest.
 files = [entry for entry in files if not entry.name.endswith(".sha256")]
 assert len(files) == len(expected) and {entry.name for entry in files} == expected, sorted(entry.name for entry in files)
-output.mkdir()
 for entry in files:
     assert not entry.is_symlink()
+if channel in ("native", "rust"):
+    command = "soulsteads-skillstore" if channel == "native" else "soulsteads-skillstore-rust"
+    by_name = {entry.name: entry for entry in files}
+    for arch, cpu in (("arm64", 0x0100000C), ("x86_64", 0x01000007)):
+        check_macos_executable(by_name[f"{name}-{version}-macos-{arch}.tar.gz"], command, cpu)
+output.mkdir()
+for entry in files:
     shutil.copyfile(entry, output / entry.name)
 
 def checksum(path):

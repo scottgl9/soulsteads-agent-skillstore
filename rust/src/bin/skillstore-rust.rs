@@ -87,6 +87,7 @@ struct Failure {
     message: String,
     report: Option<Value>,
     current_revision: Option<i64>,
+    target_details: Option<Value>,
 }
 impl Failure {
     fn new(code: &'static str, status: u8, message: impl Into<String>) -> Self {
@@ -96,10 +97,17 @@ impl Failure {
             message: message.into(),
             report: None,
             current_revision: None,
+            target_details: None,
         }
     }
     fn usage(message: impl Into<String>) -> Self {
         Self::new("usage_error", 64, message)
+    }
+    fn target_usage(message: impl Into<String>, details: Value) -> Self {
+        Self {
+            target_details: Some(details),
+            ..Self::usage(message)
+        }
     }
     fn syntax(message: impl Into<String>) -> Self {
         Self::new("cli_syntax", 2, message)
@@ -123,6 +131,11 @@ impl Failure {
         }
         if let Some(revision) = self.current_revision {
             value["current_revision"] = json!(revision);
+        }
+        if let Some(Value::Object(details)) = &self.target_details {
+            for (key, detail) in details {
+                value[key] = detail.clone();
+            }
         }
         value
     }
@@ -308,6 +321,32 @@ impl Options {
         }
         Ok(result)
     }
+    fn target_plan(&self) -> Result<skillstore_port::targets::TargetPlan> {
+        skillstore_port::targets::plan_target(
+            self.require("harness")?,
+            self.require("scope")?,
+            self.require("root")?,
+        )
+        .map_err(|error| Failure::target_usage(error.to_string(), error.details()))
+    }
+    fn managed_target(&self) -> Result<String> {
+        match (self.get("target"), self.get("harness")) {
+            (Some(path), None) if self.get("scope").is_none() && self.get("root").is_none() => {
+                Ok(path.into())
+            }
+            (None, Some(_)) => {
+                let plan = self.target_plan()?;
+                if !plan.managed_install {
+                    return Err(Failure::target_usage(
+                        "this named target is advisory only",
+                        json!(plan),
+                    ));
+                }
+                Ok(plan.target)
+            }
+            _ => Err(Failure::usage("pass exactly one of --target or --harness")),
+        }
+    }
     fn arity(&self, minimum: usize, maximum: usize) -> Result<()> {
         if (minimum..=maximum).contains(&self.positionals.len()) {
             Ok(())
@@ -486,13 +525,7 @@ fn command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
         "target" => {
             let opts = Options::parse(args, &["harness", "scope", "root"], &[])?;
             opts.arity(0, 0)?;
-            let plan = skillstore_port::targets::plan_target(
-                opts.require("harness")?,
-                opts.require("scope")?,
-                opts.require("root")?,
-            )
-            .map_err(|e| Failure::usage(e.to_string()))?;
-            Ok(json!(plan))
+            Ok(json!(opts.target_plan()?))
         }
         "validate" => {
             let opts = Options::parse(args, &[], &[])?;
@@ -625,26 +658,7 @@ fn linux_command(global: &Global, cmd: &str, args: &[String]) -> Result<Value> {
     let opts = Options::parse(args, valued, toggles)?;
     opts.arity(n, n)?;
     let p = &opts.positionals;
-    let target = || -> Result<String> {
-        match (opts.get("target"), opts.get("harness")) {
-            (Some(path), None) if opts.get("scope").is_none() && opts.get("root").is_none() => {
-                Ok(path.into())
-            }
-            (None, Some(harness)) => {
-                let plan = skillstore_port::targets::plan_target(
-                    harness,
-                    opts.require("scope")?,
-                    opts.require("root")?,
-                )
-                .map_err(|e| Failure::usage(e.to_string()))?;
-                if !plan.managed_install {
-                    return Err(Failure::usage("this named target is advisory only"));
-                }
-                Ok(plan.target)
-            }
-            _ => Err(Failure::usage("pass exactly one of --target or --harness")),
-        }
-    };
+    let target = || opts.managed_target();
     if let Some(id) = opts.get("assigned") {
         if opts.get("version").is_some() {
             return Err(Failure::usage(
@@ -1305,26 +1319,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 &[],
             )?;
             options.arity(0, 0)?;
-            let target = match (options.get("target"), options.get("harness")) {
-                (Some(path), None)
-                    if options.get("scope").is_none() && options.get("root").is_none() =>
-                {
-                    path.into()
-                }
-                (None, Some(harness)) => {
-                    let plan = skillstore_port::targets::plan_target(
-                        harness,
-                        options.require("scope")?,
-                        options.require("root")?,
-                    )
-                    .map_err(|e| Failure::usage(e.to_string()))?;
-                    if !plan.managed_install {
-                        return Err(Failure::usage("this named target is advisory only"));
-                    }
-                    plan.target
-                }
-                _ => return Err(Failure::usage("pass exactly one of --target or --harness")),
-            };
+            let target = options.managed_target()?;
             let remote = global.remote()?;
             let root = global.store().ok().map(std::path::Path::new);
             let target_path = std::path::Path::new(&target);

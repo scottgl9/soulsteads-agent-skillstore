@@ -371,7 +371,17 @@ def cli_diagnostics_parity(driver: Path) -> None:
         fixture_files = {"SKILL.md": (b"---\nname: known\ndescription: Lookup fixture\n---\nBody\n", False)}
         local.submit(package.pack(fixture_files), "1.0.0", make_actor("author"))
         store = ["--store", str(root)]
+        # The CLI must retain the planner's structured diagnostics for scripts.
+        profile = base.resolve() / "profile"
+        profile.mkdir()
+        (profile / ".agents").write_text("not a directory")
+        advisory = ["--harness", "soulsteads", "--scope", "profile", "--root", str(profile)]
         for args in (
+            ["target", "--harness", "pi", "--scope", "profile", "--root", str(profile / "missing")],
+            ["target", "--harness", "hermes", "--scope", "project", "--root", str(profile)],
+            ["status", "--harness", "codex", "--scope", "project", "--root", str(profile)],
+            ["status", *advisory],
+            [*store, "mcp", *advisory],
             [*store, "inspect", "missing"],
             [*store, "inspect", "missing", "--version", "1.0.0"],
             [*store, "inspect", "Bad Name"],
@@ -387,7 +397,7 @@ def cli_diagnostics_parity(driver: Path) -> None:
                                       text=True, timeout=10) for entry in (python, [str(native)])]
             old, port = results
             assert old.returncode == port.returncode and not old.stdout and not port.stdout
-            assert json.loads(old.stderr) == json.loads(port.stderr)
+            assert json.loads(old.stderr) == json.loads(port.stderr), args
         for args in (
             [],
             ["--store"],

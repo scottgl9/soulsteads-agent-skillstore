@@ -137,15 +137,34 @@ configuration deliberately. Its service account needs read access to the
 settings file. Later port edits take effect at restart. Update any proxy,
 clients, or Manager health port enrollment to match.
 
+### Control the user listener
+
+From the same user session that installed the definition, use these commands
+with either the Python CLI or its Rust counterpart.
+
+```sh
+soulsteads-skillstore service status --json
+soulsteads-skillstore service start
+soulsteads-skillstore service restart
+soulsteads-skillstore service stop
+soulsteads-skillstore service enable
+soulsteads-skillstore service disable
+soulsteads-skillstore service uninstall --yes
+```
+
+Enable or disable controls startup at login. Start, stop, and restart control
+the current listener. Uninstall removes the user service definition and keeps
+the registry, settings, and credentials. Status reports the service process
+state and startup preference.
+
 ### macOS launchd
 
 ```sh
 soulsteads-skillstore --store /absolute/path/to/registry service install --user
-launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/org.soulsteads.skillstore.plist"
-launchctl print "gui/$(id -u)/org.soulsteads.skillstore"
+soulsteads-skillstore service start
+soulsteads-skillstore service status
 ```
 
-Stop the listener with `launchctl bootout "gui/$(id -u)/org.soulsteads.skillstore"`.
 For a system listener, run the installer with `--system --run-as USER` as an
 administrator and load `/Library/LaunchDaemons/org.soulsteads.skillstore.plist`
 in the `system` domain. The existing non-root account needs access to the
@@ -161,8 +180,8 @@ symlink:
 ```sh
 soulsteads-skillstore --store /absolute/path/to/registry service install --user --dry-run
 soulsteads-skillstore --store /absolute/path/to/registry service install --user
-systemctl --user daemon-reload
-systemctl --user enable --now soulsteads-agent-skillstore.service
+soulsteads-skillstore service enable
+soulsteads-skillstore service start
 ```
 
 #### Linux system service

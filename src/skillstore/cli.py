@@ -170,7 +170,7 @@ def parser():
     q = s.add_parser("app", help="open the installed Linux desktop app")
     q.add_argument("--port", type=int, help="local Skillstore service port")
     q.add_argument("--open-setup", type=Path, metavar="FILE", help="private setup launcher from the installer")
-    q = s.add_parser("service", help="render or install a listener service definition")
+    q = s.add_parser("service", help="install or control a listener service")
     service = q.add_subparsers(dest="service_command", required=True)
     install_service = service.add_parser("install", help="write a new listener service definition without starting it")
     scope = install_service.add_mutually_exclusive_group()
@@ -180,6 +180,11 @@ def parser():
     install_service.add_argument("--listener-config", metavar="PATH", help="root-owned system listener manifest (default /etc/soulsteads/skillstore/listener.json when no store is specified)")
     install_service.add_argument("--run-as", metavar="USER", help="required non-root account for --system")
     install_service.add_argument("--dry-run", action="store_true", help="print the unit without writing it")
+    for action in ("status", "start", "stop", "restart", "enable", "disable", "uninstall"):
+        controller = service.add_parser(action, help=f"{action} the installed user listener")
+        controller.add_argument("--json", action="store_true", help="print structured status")
+        if action == "uninstall":
+            controller.add_argument("--yes", action="store_true", required=True, help="remove the installed service definition")
     q = s.add_parser("serve-mcp", help="serve the reviewed catalog via bearer-authenticated Streamable HTTP on loopback")
     q.add_argument("--port", type=int, default=8766)
     q.add_argument("--skills", action="store_true", help="also serve reviewed skill files over MCP")
@@ -217,6 +222,14 @@ def execute(a):
         return tracking.restore_snapshot(a.directory, a.snapshot, a.output)
     if c == "service":
         from .service import install, invoked_executable, select_registry
+        if a.service_command != "install":
+            from .service_control import control
+            status = control(a.service_command, invoked_executable(sys.argv[0]))
+            if a.json:
+                return status
+            at_login = "enabled" if status["enabled"] else "disabled"
+            print(f"Skillstore user service is {status['state']}. Start at login is {at_login}.")
+            return None
         store = select_registry(a.store, a.scope, a.listener_config)
         plan = install(store, a.scope, a.run_as, str(invoked_executable(sys.argv[0])), dry_run=a.dry_run)
         return {"path": str(plan.path), "unit": plan.unit, "scope": a.scope,

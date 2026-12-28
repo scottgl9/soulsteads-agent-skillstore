@@ -32,6 +32,35 @@ def test_service_install_parser_defaults_to_user():
     )
 
 
+def test_service_control_parser_requires_removal_confirmation():
+    from skillstore.cli import parser
+
+    with pytest.raises(SystemExit):
+        parser().parse_args(["service", "uninstall"])
+    for action in ("status", "start", "restart", "stop", "enable", "disable", "uninstall"):
+        command = ["service", action, "--json"]
+        if action == "uninstall":
+            command.append("--yes")
+        result = parser().parse_args(command)
+        assert result.service_command == action and result.json
+
+
+def test_service_control_accepts_only_the_user_product_definition(tmp_path):
+    from skillstore.service import plan_install
+    from skillstore.service_control import _linux_definition_matches
+
+    executable = launcher(tmp_path)
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    plan = plan_install(str(registry), "user", None, str(executable))
+    assert _linux_definition_matches(plan.unit, executable)
+    assert not _linux_definition_matches(plan.unit, executable.with_name("other"))
+    changed = plan.unit.replace("[Service]", "[Service]\nExecStartPre=/usr/bin/true")
+    assert not _linux_definition_matches(changed, executable)
+    changed = plan.unit.replace("WantedBy=default.target", "WantedBy=multi-user.target")
+    assert not _linux_definition_matches(changed, executable)
+
+
 def test_user_service_preview_uses_xdg_and_private_loopback_listener(tmp_path):
     from skillstore.service import plan_install
 

@@ -282,7 +282,7 @@ def plan_install(store: str | None, scope: str, run_as: str | None, executable: 
     return ServicePlan(path=directory / UNIT_NAME, unit=_unit(registry, launcher, scope, run_as))
 
 
-def _open_destination_directory(path: Path) -> int:
+def _open_destination_directory(path: Path, *, create: bool = True) -> int:
     """Open or create an absolute directory one non-symlink component at a time."""
     path = Path(os.path.abspath(path))
     if not path.is_absolute():
@@ -294,6 +294,8 @@ def _open_destination_directory(path: Path) -> int:
             try:
                 child_fd = os.open(component, flags, dir_fd=directory_fd)
             except FileNotFoundError:
+                if not create:
+                    raise
                 try:
                     os.mkdir(component, mode=0o700, dir_fd=directory_fd)
                 except FileExistsError:

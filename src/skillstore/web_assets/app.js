@@ -892,13 +892,14 @@ function audienceLabel(item) {
 function profileActivity(view, active, current, scope, profile) {
   view.replaceChildren(el('h3', `Agent profile · ${profile.owner}`),
     el('p', `${profile.skills} private skills · ${profile.revisions} saved revisions`));
+  let refreshPromotions;
   for (const assigned of [true, false]) {
     const details = el('details'), list = el('div'), status = el('p');
     status.setAttribute('role', 'status');
     details.append(el('summary', assigned ? `Approved for this agent (${profile.assigned})` : 'Promotion history'), status, list);
     view.append(details);
     let page = 0;
-    details.addEventListener('toggle', async () => {
+    const refresh = async () => {
       const revision = ++page;
       const visible = () => current() && revision === page && details.open;
       if (!visible()) return;
@@ -922,8 +923,11 @@ function profileActivity(view, active, current, scope, profile) {
           return card;
         },
       });
-    });
+    };
+    details.addEventListener('toggle', refresh);
+    if (!assigned) refreshPromotions = refresh;
   }
+  return refreshPromotions;
 }
 
 async function trackedLibrary(view, status, active, current) {
@@ -1005,8 +1009,9 @@ async function trackedLibrary(view, status, active, current) {
       }
     }
     if (!owns()) return false;
+    let refreshPromotions;
     if (profile) {
-      profileActivity(profileView, active, owns, scope, profile);
+      refreshPromotions = profileActivity(profileView, active, owns, scope, profile);
       profileView.hidden = false;
     }
     const ok = await trackedPages({ active, current: owns, target: staging, status, method: 'tracked_list', params: scope,
@@ -1035,8 +1040,8 @@ async function trackedLibrary(view, status, active, current) {
                 row.append(el('h4', `Revision ${r.revision}`), el('p', `Saved by ${r.saved_by} · ${r.saved_at}`),
                   button('Download revision', () => downloadBundle(active, visible, 'tracked_package', spec,
                     `${r.name}-r${r.revision}.tar.gz`, status)));
-                trackedSubmit(row, active, visible, spec, r);
-                if (profile) trackedSubmit(row, active, visible, spec, r, true);
+                trackedSubmit(row, active, visible, spec, r, refreshPromotions);
+                if (profile) trackedSubmit(row, active, visible, spec, r, refreshPromotions, true);
                 if (!resumedNote && head && r.revision < head.revision - 1 && r.digest === head.digest) {
                   resumedNote = true;
                   row.append(restoreGuidance(active, visible, status, scope, r, head));
@@ -1165,7 +1170,7 @@ async function trackedLibrary(view, status, active, current) {
   if (!await load() && current()) offerRefreshRetry('Library refreshed.');
 }
 
-function trackedSubmit(row, active, current, spec, saved, selected = false) {
+function trackedSubmit(row, active, current, spec, saved, refreshPromotions, selected = false) {
   const label = selected ? 'Submit for selected agents' : 'Submit for global review';
   const details = el('details'), form = el('form', null, 'action tracked-submit');
   form.noValidate = true;
@@ -1256,6 +1261,9 @@ function trackedSubmit(row, active, current, spec, saved, selected = false) {
       const result = selected
         ? await rpc(active, 'tracked_submit_selected', { ...spec, version: submittedVersion, agents })
         : await rpc(active, 'tracked_submit', { ...spec, version: submittedVersion });
+      // Refresh only the open history for this profile. The submission receipt
+      // and other drafts stay in place even while the readback is pending.
+      refreshPromotions?.();
       if (!current()) return;
       if (result?.owner !== saved.owner || result.name !== spec.name || result.revision !== spec.revision
           || result.version !== submittedVersion || result.digest !== saved.digest

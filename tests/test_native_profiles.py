@@ -205,6 +205,73 @@ def test_profile_browser_approval(registry, tmp_path, browser_server):
         browser.close()
 
 
+@pytest.mark.parametrize('audience', ['global', 'selected', 'switch-profile'])
+def test_open_promotion_history_follows_submitted_revision(registry, tmp_path, browser_server, audience):
+    browser_api = pytest.importorskip('playwright.sync_api')
+    store, tokens = registry
+    root = tmp_path / 'sample-skill'
+    write_skill(root, 'Operator review')
+    with browser_server(store.root) as url, browser_api.sync_playwright() as pw:
+        saved = cli(url, tokens['author'], 'save', root, '--expected-revision', 0)
+        browser = pw.chromium.launch(executable_path=os.getenv('SKILLSTORE_TEST_CHROMIUM'))
+        page = browser.new_page()
+        page.set_default_timeout(5000)
+        page.goto(url)
+        page.get_by_label('Skillstore access token').fill(tokens['operator'])
+        page.get_by_role('button', name='Connect', exact=True).click()
+        page.get_by_role('button', name='Agent skills', exact=True).click()
+        history = page.locator('details').filter(has_text='Promotion history')
+
+        def open_owner(owner):
+            page.get_by_label('Agent ID', exact=True).fill(owner)
+            page.get_by_role('button', name='Open agent library').click()
+            page.get_by_role('heading', name=f'Agent profile · {owner}').wait_for()
+            history.locator('summary').click()
+            browser_api.expect(history).to_contain_text('No promotions submitted yet.')
+
+        open_owner('author')
+        page.get_by_role('button', name='Show revisions').click()
+        selected = audience != 'global'
+        label = 'Submit for selected agents' if selected else 'Submit for global review'
+        details = page.locator('details').filter(has_text=label)
+        details.locator('summary').click()
+        details.get_by_label('Selected release version' if selected else 'Global version').fill('1.0.0')
+        if selected:
+            details.get_by_label('Agent IDs, separated by commas').fill('bob, alice')
+        details.get_by_label('Confirm this registry change').check()
+
+        held = []
+
+        def hold_refresh(route):
+            request = route.request.post_data_json
+            if request['method'] == 'tracked_promotions' and request['params']['owner'] == 'author':
+                held.append((route, route.fetch()))
+                page.evaluate('() => { window.historyHeld = true; }')
+            else:
+                route.continue_()
+
+        if audience == 'switch-profile':
+            page.route('**/v1/{browser/,}rpc', hold_refresh)
+        details.get_by_role('button', name=label).click()
+        browser_api.expect(details.get_by_role('status')).to_contain_text('pending independent review.')
+        if audience == 'switch-profile':
+            # The first owner's readback must neither block navigation nor populate the next profile.
+            page.wait_for_function('() => window.historyHeld === true')
+            open_owner('ali')
+            route, response = held[0]
+            with page.expect_response(lambda res: res.request == route.request) as received:
+                route.fulfill(response=response)
+            received.value.finished()
+            browser_api.expect(history).to_contain_text('No promotions submitted yet.')
+            browser_api.expect(history.locator('article')).to_have_count(0)
+        else:
+            browser_api.expect(history).to_contain_text(saved['digest'])
+            browser_api.expect(history).to_contain_text('Selected agents · alice, bob' if selected else 'Global · all agents')
+            browser_api.expect(history).to_contain_text('Revision 1 · pending')
+            browser_api.expect(details.get_by_role('status')).to_contain_text('pending independent review.')
+        browser.close()
+
+
 def test_selected_review_revalidates_digest_and_audience(registry, tmp_path, browser_server):
     store, tokens = registry
     root = tmp_path / 'sample-skill'

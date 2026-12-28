@@ -45,9 +45,11 @@ def launch(port, open_setup):
     invocation = Path(sys.argv[0])
     if invocation.is_absolute():
         directories.append(invocation.resolve().parent)
-    home = os.environ.get("HOME")
-    if home and Path(home).is_absolute():
-        directories.append(Path(home) / ".local" / "bin")
+    home = Path(os.environ.get("HOME", ""))
+    user_root = None
+    if home.is_absolute() and home.parent != home and ".." not in home.parts:
+        user_root = home / ".soulsteads"
+        directories.append(user_root / "bin")
 
     for directory in directories:
         target = _trusted_executable(directory / EXECUTABLE, os.geteuid())
@@ -56,15 +58,19 @@ def launch(port, open_setup):
     else:
         raise UsageError(
             "Install the Soulsteads Skillstore desktop app. Expected "
-            f"{EXECUTABLE} beside the product executable or in ~/.local/bin."
+            f"{EXECUTABLE} beside the product executable or in ~/.soulsteads/bin."
         )
     if not any(os.environ.get(variable) for variable in ("DISPLAY", "WAYLAND_DISPLAY")):
         raise UsageError("Run the app command in your Linux graphical session.")
 
     if port is None:
-        from .service import _user_unit_dir, installed_user_web_port
-        preferred = _user_unit_dir(None).parents[1] / "soulsteads/desktop/skillstore.port"
-        if not os.path.lexists(preferred):
+        from .service import installed_user_web_port
+
+        if user_root is None and "HOME" in os.environ:
+            raise UsageError("Choose an absolute user home.")
+        # The native app validates the same preference when opened directly.
+        preferred = user_root / "skillstore" / "desktop.port" if user_root is not None else None
+        if preferred is None or not os.path.lexists(preferred):
             port = installed_user_web_port()
     arguments = [str(target)]
     if port is not None:

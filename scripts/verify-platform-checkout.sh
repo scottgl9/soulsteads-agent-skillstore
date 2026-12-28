@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fresh trusted checkout only. The reviewed literal pin is not read from .gitmodules.
-# Source: Platform 036620e2d5f4a76c0acf0cfe7292d133fb213e23, docs/component-distribution.md.
-PLATFORM_COMMIT=036620e2d5f4a76c0acf0cfe7292d133fb213e23
+# Source: Platform 89cc9b9b4be956610146c7e3aaebe875b60cc197, docs/component-distribution.md.
+PLATFORM_COMMIT=89cc9b9b4be956610146c7e3aaebe875b60cc197
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
@@ -27,24 +27,24 @@ python3 -B platform/tooling/component_bundle.py verify-consumer \
   --commit "$PLATFORM_COMMIT" \
   --component python-debian-version \
   --component python-json-pairs \
-  --manifest-sha256 51168cf233d20fa237c7ba67ebf7e573900869f4bf3d94dac439d2a04ec5738b
+  --manifest-sha256 c36331a24f6d1dc1f2fc49b6a8a82e6a62c72ce500ed71f43caffc50b31452cc
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle src/skillstore/web_assets/platform-ui --commit "$PLATFORM_COMMIT" \
   --component ui-theme \
-  --manifest-sha256 36570c9179df46af89291ea4fe30d3704b874a67fd4aeddaf815b5e21bbe3379
+  --manifest-sha256 be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle rust/src/product_app --commit "$PLATFORM_COMMIT" \
-  --component rust-product-app --component rust-loopback-cookie \
-  --manifest-sha256 09c39e0dcef78167862d901b28dd7625eee0b0843a49fb3c026a4ca95cce9f5e
+  --component rust-product-app --component rust-loopback-cookie --component rust-user-layout \
+  --manifest-sha256 bdc6812f1f9bcfa03f48b87ced6a6b1cc25b1438cd44b11ef785e314193040d0
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle rust/src/platform_service --commit "$PLATFORM_COMMIT" \
   --component rust-user-service --component rust-systemd-literal \
   --component rust-service-control --component rust-service-systemd \
   --component rust-service-launchd \
-  --manifest-sha256 dda77401933d5983554c59b632cd9c4f14529ec3f4be522b57fd30c9f09d9724
+  --manifest-sha256 e9fb5813a5e10acd0e03b471ccd86091b2f266eec32a8893d75360fba4426790
 # Only these exact repository-relative links; Cargo flattens them into regular
 # package files. The stable package contains the canonical assets directly.
 for entry in 'web_assets ../src/skillstore/web_assets' 'LICENSE ../LICENSE' 'NOTICE ../NOTICE'; do

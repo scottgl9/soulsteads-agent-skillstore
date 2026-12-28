@@ -35,7 +35,7 @@ Usage: skillstore-rust app [--port PORT]
 Start the local registry and sign in with your reviewer or agent token.
 Unless you override the port, app uses your saved desktop preference, the installed user service port, or 8765.
 Desktop installation guide
-https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md";
+https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9/docs/desktop-apps.md";
 
 const SERVICE_HELP: &str = "Install or control a Skillstore listener.
 Usage: skillstore-rust service ACTION [OPTIONS]

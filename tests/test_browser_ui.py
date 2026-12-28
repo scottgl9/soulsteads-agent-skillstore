@@ -280,7 +280,7 @@ def test_shared_theme_assets_match_independent_public_pin():
 
     expected = {
         'platform-ui/theme.css': 'af8b5e40698882a58540adedb722cc47458eba242cff58399ebf232d59845e08',
-        'platform-ui/components.json': '36570c9179df46af89291ea4fe30d3704b874a67fd4aeddaf815b5e21bbe3379',
+        'platform-ui/components.json': 'be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918',
     }
     native = Path(__file__).resolve().parents[1] / 'rust/web_assets'
     if native.is_dir():
@@ -291,7 +291,7 @@ def test_shared_theme_assets_match_independent_public_pin():
         if native.is_dir():
             assert (native / name).read_bytes() == data
     pin = json.loads((web.ROOT / 'platform-ui/components.json').read_bytes())
-    assert pin['source_commit'] == '036620e2d5f4a76c0acf0cfe7292d133fb213e23'
+    assert pin['source_commit'] == '89cc9b9b4be956610146c7e3aaebe875b60cc197'
     assert pin['components']['ui-theme']['bytes'] == 2187
     assert pin['components']['ui-theme']['file'] == 'theme.css'
 

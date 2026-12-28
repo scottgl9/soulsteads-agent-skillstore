@@ -176,7 +176,7 @@ def parser():
         description="Open the installed Linux Skillstore desktop app. "
                     "Start the local registry and sign in with your reviewer or agent token.",
         epilog="Desktop installation guide "
-               "https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md",
+               "https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9/docs/desktop-apps.md",
     )
     q.add_argument("--port", type=int, help="override the saved desktop preference or local user service port")
     q.add_argument("--open-setup", type=Path, metavar="FILE", help=argparse.SUPPRESS)

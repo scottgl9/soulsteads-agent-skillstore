@@ -124,6 +124,7 @@ jobs:
             tests/test_release_gate.py \
             tests/test_release_debian_filenames.py \
             tests/test_package_metadata.py \
+            tests/test_desktop_app.py \
             tests/test_service.py \
             tests/test_targets.py \
             tests/test_tracking.py \

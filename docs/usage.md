@@ -88,15 +88,15 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Open the Linux desktop app
 
-From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md),
+From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/89cc9b9/docs/desktop-apps.md),
 build and install the desktop app:
 
 ```sh
 python3 -B desktop/install_linux.py skillstore
 ```
 
-Start the local registry listener and open the console from the same graphical
-session.
+The installer puts the desktop executable under `~/.soulsteads/bin`. Start the
+local registry listener and open the console from the same graphical session.
 
 ```sh
 soulsteads-skillstore app
@@ -106,11 +106,10 @@ Run `skillstore-rust app` when using the candidate Rust executable. Both command
 use the same separately installed desktop app. Sign in using your existing
 registry token in the console.
 
-When you install a Linux user service with `service install --web-settings /absolute/path.json`,
-the `app` command follows its configured loopback port. Pass `app --port PORT`
-to override it once or put a port in
-`${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads/desktop/skillstore.port` to keep a
-desktop preference. The application-menu entry reads that preference directly.
+The `app` command uses `--port PORT` first, then the saved port in
+`~/.soulsteads/skillstore/desktop.port`, then the loopback port configured by
+`service install --web-settings /absolute/path.json`. The default is `8765`.
+The application-menu entry reads the saved desktop preference directly.
 
 A Skillstore web settings file contains the version, product, and local TCP
 port, for example `{"schema_version":1,"product":"skillstore","listen_port":18865}`.

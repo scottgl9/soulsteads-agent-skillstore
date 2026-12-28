@@ -179,14 +179,14 @@ def sync_directory(path: Path) -> None:
         os.close(descriptor)
 
 
-def mkdir_durable(path: Path) -> None:
+def mkdir_durable(path: Path, *, mode: int = 0o777) -> None:
     """Persist newly created ancestors and their names in existing parents."""
     missing = []
     ancestor = path
     while not ancestor.exists():
         missing.append(ancestor)
         ancestor = ancestor.parent
-    path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(mode=mode, parents=True, exist_ok=True)
     for directory in missing:
         sync_directory(directory)
         sync_directory(directory.parent)

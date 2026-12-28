@@ -4,6 +4,9 @@ import io
 import json
 import os
 import shutil
+import stat
+import subprocess
+import sys
 import tarfile
 import threading
 from pathlib import Path
@@ -592,6 +595,38 @@ def test_http_identity_revocation_and_spoofing(store):
         revoke_tokens(store.root,"worker")
         with pytest.raises(PermissionDenied):client.info()
     finally:httpd.shutdown();httpd.server_close();thread.join()
+
+
+def test_cli_creates_private_credential_storage_under_group_writable_umask(tmp_path):
+    def cli(*arguments):
+        subprocess.run(
+            ["/bin/sh", "-c", 'umask 0002; exec "$@"', "skillstore-fixture",
+             sys.executable, "-B", "-m", "skillstore", *map(str, arguments)],
+            capture_output=True, check=True,
+        )
+
+    def mode(path):
+        return stat.S_IMODE(path.stat().st_mode)
+
+    registry = tmp_path / "private-registry"
+    issued = tmp_path / "reviewer.token"
+    cli("init", registry, "--reviewer", "reviewer")
+    cli("--store", registry, "token", "reviewer", "--token-file", issued)
+    assert mode(registry) == mode(registry / "access") == 0o700
+    assert mode(registry / ".lock") == mode(registry / "access/tokens.json") == mode(issued) == 0o600
+    assert LocalStore(registry).config()["policy"]["reviewers"] == ["reviewer"]
+    cli("--store", registry, "revoke", "reviewer")
+    assert json.loads((registry / "access/tokens.json").read_text()) == {}
+
+    existing = tmp_path / "existing-registry"
+    existing.mkdir()
+    existing.chmod(0o750)
+    cli("init", existing, "--reviewer", "reviewer")
+    access = existing / "access"
+    access.mkdir()
+    access.chmod(0o750)
+    cli("--store", existing, "token", "reviewer", "--token-file", tmp_path / "existing.token")
+    assert mode(existing) == mode(access) == 0o750
 
 
 @pytest.mark.parametrize("path",["../escape","/absolute","a//b","a/./b","a\\b","a\nb"])

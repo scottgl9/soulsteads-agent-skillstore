@@ -105,6 +105,7 @@ class LocalStore:
             raise Conflict(f"a store already exists at {root}")
         if root.exists() and any(root.iterdir()):
             raise Conflict(f"{root} exists and is not empty")
+        pkg.mkdir_durable(root, mode=0o700)
         pkg.mkdir_durable(root / "skills")
         pkg.mkdir_durable(root / "proposals")
         pkg.sync_directory(root.parent)
@@ -124,7 +125,7 @@ class LocalStore:
 
     @contextlib.contextmanager
     def _lock(self):
-        with open(self.root / ".lock", "a+") as fh:
+        with open(self.root / ".lock", "a+", opener=lambda path, flags: os.open(path, flags, 0o600)) as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             try:
                 self._recover()

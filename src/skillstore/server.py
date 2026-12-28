@@ -33,6 +33,7 @@ from .errors import (
 )
 from .store import LocalStore, now, read_json, write_json
 from .agent_library import AgentLibrary, actor_id
+from .package import mkdir_durable
 
 MAX_BODY = 40 * 1024 * 1024
 BROWSER_PATH = '/v1/browser/'
@@ -103,6 +104,12 @@ def load_tokens(store_root: Path) -> dict:
     return read_json(path) if path.is_file() else {}
 
 
+def _write_tokens(store_root: Path, tokens: dict) -> None:
+    path = _tokens_path(store_root)
+    mkdir_durable(path.parent, mode=0o700)
+    write_json(path, tokens)
+
+
 def add_token(store_root: Path, actor: str, kind: str = "human", *, tracked_operator=False) -> str:
     """Create an access token. Only its SHA-256 is stored; the value is shown once."""
     if kind not in ("human", "agent", "service"):
@@ -118,7 +125,7 @@ def add_token(store_root: Path, actor: str, kind: str = "human", *, tracked_oper
         tokens[_hash(token)] = {"actor": actor, "kind": kind, "created_at": now()}
         if tracked_operator:
             tokens[_hash(token)]['tracked_operator'] = True
-        write_json(_tokens_path(store_root), tokens)
+        _write_tokens(store.root, tokens)
         _tokens_path(store_root).chmod(0o600)
     return token
 
@@ -128,7 +135,7 @@ def revoke_tokens(store_root: Path, actor: str) -> int:
     with store._lock():
         tokens = load_tokens(store_root)
         keep = {h: t for h, t in tokens.items() if t["actor"] != actor}
-        write_json(_tokens_path(store_root), keep)
+        _write_tokens(store.root, keep)
     return len(tokens) - len(keep)
 
 

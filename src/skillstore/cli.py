@@ -171,10 +171,19 @@ def parser():
     q.add_argument("--port", type=int)
     q.add_argument("--web-settings", type=Path, metavar="FILE", help="versioned local listener settings")
     q.add_argument("--private-read", action="store_true")
-    q = s.add_parser("app", help="open the installed Linux desktop app")
-    q.add_argument("--port", type=int, help="local Skillstore service port")
-    q.add_argument("--open-setup", type=Path, metavar="FILE", help="private setup launcher from the installer")
-    q = s.add_parser("service", help="install or control a listener service")
+    q = s.add_parser(
+        "app", help="open the installed Linux desktop app",
+        description="Open the installed Linux Skillstore desktop app. "
+                    "Start the local registry and sign in with your reviewer or agent token.",
+        epilog="Desktop installation guide "
+               "https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md",
+    )
+    q.add_argument("--port", type=int, help="override the saved desktop preference or local user service port")
+    q.add_argument("--open-setup", type=Path, metavar="FILE", help=argparse.SUPPRESS)
+    q = s.add_parser(
+        "service", help="install or control a listener service",
+        description="Prepare a listener with service install. Use service start to run the installed user listener.",
+    )
     service = q.add_subparsers(dest="service_command", required=True)
     install_service = service.add_parser("install", help="write a new listener service definition without starting it")
     scope = install_service.add_mutually_exclusive_group()

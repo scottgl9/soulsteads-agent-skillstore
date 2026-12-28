@@ -29,6 +29,52 @@ Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connecto
 Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
 The Rust candidate does not replace the released Python CLI.";
 
+const APP_HELP: &str = "Open the installed Linux Skillstore desktop app.
+Usage: skillstore-rust app [--port PORT]
+
+Start the local registry and sign in with your reviewer or agent token.
+Unless you override the port, app uses your saved desktop preference, the installed user service port, or 8765.
+Desktop installation guide
+https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md";
+
+const SERVICE_HELP: &str = "Install or control a Skillstore listener.
+Usage: skillstore-rust service ACTION [OPTIONS]
+
+  install    Write a listener definition. Use --dry-run to review it first.
+  status     Inspect the installed user service. Use --json for structured status.
+  start      Start the current user listener.
+  stop       Stop the current user listener.
+  restart    Restart the current user listener.
+  enable     Start the user listener at future logins.
+  disable    Turn off startup at login.
+  uninstall  Remove the user definition with --yes. Keep registry data and credentials.
+
+Run skillstore-rust service ACTION --help for options.";
+
+const SERVICE_INSTALL_HELP: &str = "Write a Skillstore listener definition.
+Usage: skillstore-rust [--store PATH] service install [--user | --system]
+             [--listener-config PATH] [--run-as USER] [--web-settings FILE] [--dry-run]
+
+Use --store PATH for an existing registry. User scope is the default.
+Use --system --run-as USER for a system definition. --listener-config PATH selects its registry manifest.
+Use --web-settings FILE to select a versioned loopback port or --dry-run to preview the definition.
+After installing a user definition, run skillstore-rust service start.";
+
+fn command_help(args: &[String]) -> String {
+    match parse_global(args) {
+        Ok((_, "app", _)) => APP_HELP.to_owned(),
+        Ok((_, "service", rest)) => match rest.first().map(String::as_str) {
+            Some("install") => SERVICE_INSTALL_HELP.to_owned(),
+            Some("uninstall") => "Usage: skillstore-rust service uninstall --yes [--json]\nRemove the user service definition and keep registry data and credentials.".to_owned(),
+            Some(action @ ("status" | "start" | "stop" | "restart" | "enable" | "disable")) => {
+                format!("Usage: skillstore-rust service {action} [--json]\nUse --json for structured service status.")
+            }
+            _ => SERVICE_HELP.to_owned(),
+        },
+        _ => HELP.to_owned(),
+    }
+}
+
 #[derive(Debug)]
 struct Failure {
     code: &'static str,
@@ -1247,6 +1293,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         }
         "service" => {
             use skillstore_port::service::{self, Scope};
+            if args.is_empty() {
+                return Err(Failure::syntax(
+                    "Choose a service action. Run 'skillstore-rust service --help' for the list.",
+                ));
+            }
             if let Some(action) = args.first().map(String::as_str).filter(|action| {
                 matches!(
                     *action,
@@ -1464,7 +1515,7 @@ fn main() -> ExitCode {
         .take_while(|a| a.as_str() != "--")
         .any(|a| a == "--help" || a == "-h")
     {
-        println!("{HELP}");
+        println!("{}", command_help(&args));
         return ExitCode::SUCCESS;
     }
     if args.as_slice() == ["--version"] {

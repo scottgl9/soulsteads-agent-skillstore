@@ -1378,6 +1378,39 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
     }
 }
 
+#[cfg(target_os = "linux")]
+fn installed_user_web_port() -> Result<Option<u16>> {
+    use skillstore_port::service::{web_settings_port, UNIT_NAME};
+
+    let executable = env::current_exe().map_err(Failure::io)?;
+    // An existing service owned by a different distribution of the CLI
+    // is not this executable's default. An explicit desktop port still works.
+    let Some(arguments) = user_service::installed_arguments(UNIT_NAME, &executable)
+        .ok()
+        .flatten()
+    else {
+        return Ok(None);
+    };
+    let [store_flag, store, command, settings_flag, settings, privacy_flag] = arguments.as_slice()
+    else {
+        return Ok(None);
+    };
+    if (
+        store_flag.as_str(),
+        command.as_str(),
+        settings_flag.as_str(),
+        privacy_flag.as_str(),
+    ) != ("--store", "serve", "--web-settings", "--private-read")
+        || !Path::new(store).is_absolute()
+        || !Path::new(settings).is_absolute()
+    {
+        return Ok(None);
+    }
+    web_settings_port(Path::new(settings))
+        .map(Some)
+        .map_err(Failure::io)
+}
+
 fn main() -> ExitCode {
     let args = env::args().skip(1).collect::<Vec<_>>();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1449,6 +1482,11 @@ fn main() -> ExitCode {
                         .map_err(|_| Failure::usage("Choose a nonzero local port."))
                 })
                 .transpose()?;
+            #[cfg(target_os = "linux")]
+            let port = match product_app::preferred_port("skillstore", port).map_err(Failure::io)? {
+                Some(port) => Some(port),
+                None => installed_user_web_port()?,
+            };
             return product_app::launch(
                 "skillstore",
                 port,

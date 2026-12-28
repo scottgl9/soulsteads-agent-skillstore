@@ -61,6 +61,26 @@ def test_service_control_accepts_only_the_user_product_definition(tmp_path):
     assert not _linux_definition_matches(changed, executable)
 
 
+def test_service_port_can_be_recovered_from_a_literal_installed_unit(tmp_path, monkeypatch):
+    from skillstore.service import install, installed_user_web_port, web_settings_port
+
+    config = tmp_path / "config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config))
+    settings = tmp_path / 'private settings with % and $.json'
+    settings.write_text('{"schema_version":1,"product":"skillstore","listen_port":18865}')
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    plan = install(str(registry), "user", None, str(launcher(tmp_path)), web_settings=settings)
+    assert installed_user_web_port() == 18865
+    assert web_settings_port(settings) == 18865
+    plan.path.write_text(plan.unit.replace("[Service]", "[Service]\nExecStartPre=/usr/bin/true"))
+    assert installed_user_web_port() is None
+    plan.path.write_text(plan.unit)
+    settings.write_text('{"schema_version":1,"product":"other","listen_port":18865}')
+    with pytest.raises(UsageError, match="Skillstore web settings"):
+        installed_user_web_port()
+
+
 def test_user_service_preview_uses_xdg_and_private_loopback_listener(tmp_path):
     from skillstore.service import plan_install
 

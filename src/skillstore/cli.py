@@ -166,7 +166,11 @@ def parser():
             q.add_argument('--note', default='')
     tracked.add_parser("bootstrap-hermes", help="one-shot preview, confirm, or readback on stdin")
     q=s.add_parser("revoke"); q.add_argument("name")
-    q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
+    q = s.add_parser("serve")
+    q.add_argument("--host")
+    q.add_argument("--port", type=int)
+    q.add_argument("--web-settings", type=Path, metavar="FILE", help="versioned local listener settings")
+    q.add_argument("--private-read", action="store_true")
     q = s.add_parser("app", help="open the installed Linux desktop app")
     q.add_argument("--port", type=int, help="local Skillstore service port")
     q.add_argument("--open-setup", type=Path, metavar="FILE", help="private setup launcher from the installer")
@@ -179,6 +183,7 @@ def parser():
     install_service.set_defaults(scope="user")
     install_service.add_argument("--listener-config", metavar="PATH", help="root-owned system listener manifest (default /etc/soulsteads/skillstore/listener.json when no store is specified)")
     install_service.add_argument("--run-as", metavar="USER", help="required non-root account for --system")
+    install_service.add_argument("--web-settings", type=Path, metavar="FILE", help="versioned local listener settings")
     install_service.add_argument("--dry-run", action="store_true", help="print the unit without writing it")
     for action in ("status", "start", "stop", "restart", "enable", "disable", "uninstall"):
         controller = service.add_parser(action, help=f"{action} the installed user listener")
@@ -231,7 +236,8 @@ def execute(a):
             print(f"Skillstore user service is {status['state']}. Start at login is {at_login}.")
             return None
         store = select_registry(a.store, a.scope, a.listener_config)
-        plan = install(store, a.scope, a.run_as, str(invoked_executable(sys.argv[0])), dry_run=a.dry_run)
+        plan = install(store, a.scope, a.run_as, str(invoked_executable(sys.argv[0])),
+                       dry_run=a.dry_run, web_settings=a.web_settings)
         return {"path": str(plan.path), "unit": plan.unit, "scope": a.scope,
                 "dry_run": a.dry_run, "manager_activated": False}
     if c == "mcp" and a.backup_dir is not None and (a.harness, a.scope) != ("hermes", "profile"):
@@ -324,7 +330,16 @@ def execute(a):
         from .mcp_http import serve
         return serve(store, a.port, skills=a.skills)
     from . import server
-    if c=="serve": server.serve(str(store.root),a.host,a.port,a.private_read); return None
+    if c == "serve":
+        from .service import web_settings_port
+        if a.web_settings is not None and (a.host is not None or a.port is not None):
+            raise UsageError("--web-settings conflicts with --host and --port")
+        port = web_settings_port(a.web_settings) if a.web_settings is not None else (
+            a.port if a.port is not None else 8765
+        )
+        host = a.host if a.host is not None else "127.0.0.1"
+        server.serve(str(store.root), host, port, a.private_read)
+        return None
     if c=="token":
         # Never expose bearer tokens in stdout, shell history, or metadata.
         fd=os.open(a.token_file,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)

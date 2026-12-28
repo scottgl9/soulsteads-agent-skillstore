@@ -61,6 +61,11 @@ def launch(port, open_setup):
     if not any(os.environ.get(variable) for variable in ("DISPLAY", "WAYLAND_DISPLAY")):
         raise UsageError("Run the app command in your Linux graphical session.")
 
+    if port is None:
+        from .service import _user_unit_dir, installed_user_web_port
+        preferred = _user_unit_dir(None).parents[1] / "soulsteads/desktop/skillstore.port"
+        if not os.path.lexists(preferred):
+            port = installed_user_web_port()
     arguments = [str(target)]
     if port is not None:
         arguments.extend(("--port", str(port)))

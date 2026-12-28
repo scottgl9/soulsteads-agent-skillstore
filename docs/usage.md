@@ -102,9 +102,18 @@ session.
 soulsteads-skillstore app
 ```
 
-Use `app --port PORT` for an alternate loopback port. Run `skillstore-rust app`
-when using the candidate Rust executable. Both commands use the same separately
-installed desktop app. Sign in using your existing registry token in the console.
+Run `skillstore-rust app` when using the candidate Rust executable. Both commands
+use the same separately installed desktop app. Sign in using your existing
+registry token in the console.
+
+When you install a Linux user service with `service install --web-settings /absolute/path.json`,
+the `app` command follows its configured loopback port. Pass `app --port PORT`
+to override it once or put a port in
+`${XDG_CONFIG_HOME:-$HOME/.config}/soulsteads/desktop/skillstore.port` to keep a
+desktop preference. The application-menu entry reads that preference directly.
+
+A Skillstore web settings file contains the version, product, and local TCP
+port, for example `{"schema_version":1,"product":"skillstore","listen_port":18865}`.
 
 ## Background listener
 

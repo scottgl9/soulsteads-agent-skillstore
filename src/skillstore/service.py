@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import secrets
+import shlex
 from sys import platform
 
 from .errors import UsageError
@@ -202,23 +203,48 @@ def _service_account(account: str | None) -> str:
 
 
 def _user_unit_dir(config_home: str | None) -> Path:
-    raw = config_home or os.environ.get("XDG_CONFIG_HOME")
-    if raw is None:
-        raw = str(Path.home() / ".config")
+    raw = config_home or os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     path = Path(raw)
     if not path.is_absolute():
         raise UsageError("XDG_CONFIG_HOME must be absolute for service install")
     return path / USER_UNIT_RELATIVE
 
 
-def _listener_args(store: Path, launcher: Path) -> list[str]:
-    return [str(value) for value in (
-        launcher, "--store", store, "serve", "--host", "127.0.0.1", "--port", "8765", "--private-read",
-    )]
+def web_settings_port(path: Path) -> int:
+    if not path.is_absolute():
+        raise UsageError("Choose an absolute Skillstore web settings path")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("settings file is not regular")
+            content = handle.read(4097)
+        if len(content) > 4096:
+            raise ValueError("settings exceed 4096 bytes")
+        value = json.loads(content, object_pairs_hook=lambda items: unique_object_pairs(
+            items, duplicate_error=lambda _key: ValueError("duplicate key")))
+        if (not isinstance(value, dict) or set(value) != {"schema_version", "product", "listen_port"}
+                or type(value["schema_version"]) is not int or value["schema_version"] != 1
+                or value["product"] != "skillstore" or type(value["listen_port"]) is not int
+                or not 1024 <= value["listen_port"] <= 65535):
+            raise ValueError("invalid settings")
+        return value["listen_port"]
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError) as error:
+        raise UsageError("Skillstore web settings require schema version 1, product skillstore, and port 1024–65535.") from error
 
 
-def _unit(store: Path, launcher: Path, scope: str, run_as: str | None) -> str:
-    command = " ".join(_quoted(value) for value in _listener_args(store, launcher))
+def _listener_args(store: Path, launcher: Path, web_settings: Path | None = None) -> list[str]:
+    arguments = [str(launcher), "--store", str(store), "serve"]
+    if web_settings is None:
+        arguments.extend(("--host", "127.0.0.1", "--port", "8765"))
+    else:
+        arguments.extend(("--web-settings", str(web_settings)))
+    return arguments + ["--private-read"]
+
+
+def _unit(store: Path, launcher: Path, scope: str, run_as: str | None,
+          web_settings: Path | None = None) -> str:
+    command = " ".join(_quoted(value) for value in _listener_args(store, launcher, web_settings))
     lines = [
         "[Unit]",
         "Description=Soulsteads Agent Skillstore private registry listener",
@@ -243,8 +269,9 @@ def _unit(store: Path, launcher: Path, scope: str, run_as: str | None) -> str:
     return "\n".join(lines)
 
 
-def _launch_agent(store: Path, launcher: Path, run_as: str | None) -> str:
-    arguments = _listener_args(store, launcher)
+def _launch_agent(store: Path, launcher: Path, run_as: str | None,
+                  web_settings: Path | None = None) -> str:
+    arguments = _listener_args(store, launcher, web_settings)
     if any(ord(ch) < 32 or ord(ch) == 127 for value in arguments for ch in value):
         raise UsageError("service arguments must be non-empty printable paths")
     job = {
@@ -263,8 +290,10 @@ def _launch_agent(store: Path, launcher: Path, run_as: str | None) -> str:
 
 
 def plan_install(store: str | None, scope: str, run_as: str | None, executable: str,
-                 config_home: str | None = None) -> ServicePlan:
+                 config_home: str | None = None, web_settings: Path | None = None) -> ServicePlan:
     """Validate inert inputs and render the local service definition."""
+    if web_settings is not None:
+        web_settings_port(web_settings)
     registry = _store_path(store)
     launcher = _launcher(executable)
     if scope == "user":
@@ -278,8 +307,8 @@ def plan_install(store: str | None, scope: str, run_as: str | None, executable: 
         raise UsageError("service scope must be user or system")
     if platform == "darwin":
         return ServicePlan(path=directory / f"{LAUNCHD_LABEL}.plist",
-                           unit=_launch_agent(registry, launcher, run_as))
-    return ServicePlan(path=directory / UNIT_NAME, unit=_unit(registry, launcher, scope, run_as))
+                           unit=_launch_agent(registry, launcher, run_as, web_settings))
+    return ServicePlan(path=directory / UNIT_NAME, unit=_unit(registry, launcher, scope, run_as, web_settings))
 
 
 def _open_destination_directory(path: Path, *, create: bool = True) -> int:
@@ -354,9 +383,47 @@ def _require_write_privileges(scope: str) -> None:
 
 
 def install(store: str | None, scope: str, run_as: str | None, executable: str,
-            config_home: str | None = None, dry_run: bool = False) -> ServicePlan:
-    plan = plan_install(store, scope, run_as, executable, config_home)
+            config_home: str | None = None, dry_run: bool = False,
+            web_settings: Path | None = None) -> ServicePlan:
+    plan = plan_install(store, scope, run_as, executable, config_home, web_settings)
     if not dry_run:
         _require_write_privileges(scope)
         _write_new(plan.path, plan.unit)
     return plan
+
+
+def installed_user_web_port() -> int | None:
+    """Follow only a private, literal Skillstore user unit emitted by the installer."""
+    unit = _user_unit_dir(None) / UNIT_NAME
+    try:
+        parent = _open_destination_directory(unit.parent, create=False)
+        try:
+            directory = os.fstat(parent)
+            if directory.st_uid != os.geteuid() or directory.st_mode & 0o022:
+                return None
+            descriptor = os.open(unit.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(descriptor, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or info.st_mode & 0o077 or info.st_nlink != 1):
+                    return None
+                data = handle.read(32769)
+        finally:
+            os.close(parent)
+        if len(data) > 32768:
+            return None
+        definition = data.decode()
+        line = next(line for line in definition.splitlines() if line.startswith("ExecStart="))
+        arguments = [value.replace("%%", "%").replace("$$", "$")
+                     for value in shlex.split(line.removeprefix("ExecStart="))]
+        if (len(arguments) != 7 or arguments[1] != "--store" or arguments[3:5] != ["serve", "--web-settings"]
+                or arguments[-1] != "--private-read"):
+            return None
+        executable, store, settings = (Path(arguments[index]) for index in (0, 2, 5))
+        if (executable.name not in ("soulsteads-skillstore", "skillstore", "skillstore-rust")
+                or not all(path.is_absolute() for path in (executable, store, settings))
+                or _unit(store, executable, "user", None, settings) != definition):
+            return None
+    except (OSError, UnicodeError, ValueError, StopIteration):
+        return None
+    return web_settings_port(settings)

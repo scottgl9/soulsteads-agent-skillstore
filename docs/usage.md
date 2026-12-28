@@ -88,7 +88,7 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Open the Linux desktop app
 
-From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/69790c0/docs/desktop-apps.md),
+From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/e41ea92/docs/desktop-apps.md),
 build and install the desktop app:
 
 ```sh

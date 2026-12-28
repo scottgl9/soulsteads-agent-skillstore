@@ -313,6 +313,11 @@ impl Options {
                     } else {
                         return Err(Failure::syntax(format!("unrecognized arguments: {raw}")));
                     };
+                    if key == "scope" && !matches!(value.as_str(), "project" | "profile") {
+                        return Err(Failure::syntax(format!(
+                            "argument --scope: invalid choice: {value:?} (choose from project, profile)"
+                        )));
+                    }
                     result.values.entry(key.into()).or_default().push(value);
                     continue;
                 }
@@ -322,19 +327,33 @@ impl Options {
         Ok(result)
     }
     fn target_plan(&self) -> Result<skillstore_port::targets::TargetPlan> {
-        skillstore_port::targets::plan_target(
-            self.require("harness")?,
-            self.require("scope")?,
-            self.require("root")?,
-        )
-        .map_err(|error| Failure::target_usage(error.to_string(), error.details()))
+        use skillstore_port::targets::{plan_target, TargetError};
+        let (Some(harness), Some(scope), Some(root)) =
+            (self.get("harness"), self.get("scope"), self.get("root"))
+        else {
+            return Err(Failure::syntax(
+                "target requires --harness, --scope and --root",
+            ));
+        };
+        plan_target(harness, scope, root).map_err(|error| match error {
+            TargetError::Io(_) | TargetError::Inspect { .. } => Failure::io(error),
+            _ => Failure::target_usage(error.to_string(), error.details()),
+        })
     }
     fn managed_target(&self) -> Result<String> {
         match (self.get("target"), self.get("harness")) {
-            (Some(path), None) if self.get("scope").is_none() && self.get("root").is_none() => {
+            (Some(path), None) => {
+                if self.get("scope").is_some() || self.get("root").is_some() {
+                    return Err(Failure::usage(
+                        "--target cannot be combined with --scope or --root",
+                    ));
+                }
                 Ok(path.into())
             }
             (None, Some(_)) => {
+                if self.get("scope").is_none() || self.get("root").is_none() {
+                    return Err(Failure::usage("--harness requires --scope and --root"));
+                }
                 let plan = self.target_plan()?;
                 if !plan.managed_install {
                     return Err(Failure::target_usage(
@@ -344,7 +363,7 @@ impl Options {
                 }
                 Ok(plan.target)
             }
-            _ => Err(Failure::usage("pass exactly one of --target or --harness")),
+            _ => Err(Failure::syntax("pass exactly one of --target or --harness")),
         }
     }
     fn arity(&self, minimum: usize, maximum: usize) -> Result<()> {

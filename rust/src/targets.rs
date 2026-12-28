@@ -28,6 +28,7 @@ pub enum TargetError {
     FilesystemRoot,
     MissingRoot { path: PathBuf },
     InvalidPath { path: PathBuf },
+    Inspect { path: PathBuf, source: io::Error },
     Io(io::Error),
 }
 
@@ -53,6 +54,7 @@ impl fmt::Display for TargetError {
             Self::InvalidPath { .. } => {
                 f.write_str("named target paths cannot contain symlinks or non-directories")
             }
+            Self::Inspect { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Io(error) => write!(f, "{error}"),
         }
     }
@@ -61,7 +63,7 @@ impl fmt::Display for TargetError {
 impl Error for TargetError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
-            Self::Io(err) => Some(err),
+            Self::Inspect { source: err, .. } | Self::Io(err) => Some(err),
             _ => None,
         }
     }
@@ -133,7 +135,12 @@ pub fn plan_target(harness: &str, scope: &str, root: &str) -> Result<TargetPlan,
                 }
                 break;
             }
-            Err(error) => return Err(TargetError::Io(error)),
+            Err(source) => {
+                return Err(TargetError::Inspect {
+                    path: directory.to_owned(),
+                    source,
+                })
+            }
         }
     }
 

@@ -382,6 +382,9 @@ def cli_diagnostics_parity(driver: Path) -> None:
             ["status", "--harness", "codex", "--scope", "project", "--root", str(profile)],
             ["status", *advisory],
             [*store, "mcp", *advisory],
+            ["status", "--harness", "pi"],
+            ["status", "--harness", "pi", "--scope", "profile"],
+            ["status", "--target", str(profile), "--root", str(profile)],
             [*store, "inspect", "missing"],
             [*store, "inspect", "missing", "--version", "1.0.0"],
             [*store, "inspect", "Bad Name"],
@@ -406,6 +409,12 @@ def cli_diagnostics_parity(driver: Path) -> None:
             [*store, "serve-mcp", "--port", "not-a-port"],
             ["init", str(base / "not-created")],
             [*store, "search", "--bogus"],
+            ["target", "--harness", "pi", "--scope", "bad", "--root", str(profile)],
+            ["status", "--harness", "pi", "--scope", "bad", "--root", str(profile)],
+            [*store, "mcp", "--harness", "pi", "--scope", "bad", "--root", str(profile)],
+            ["target", "--harness", "pi"],
+            ["status"],
+            ["status", "--target", str(profile), "--harness", "pi"],
         ):
             for entry in (python, [str(native)]):
                 result = subprocess.run([*entry, *args], env=env, capture_output=True,
@@ -413,6 +422,21 @@ def cli_diagnostics_parity(driver: Path) -> None:
                 assert result.returncode == 2 and not result.stdout
                 assert "error:" in result.stderr and "soulsteads-skillstore" in result.stderr
         assert not (base / "not-created").exists()
+        blocked = profile / "unreadable"
+        blocked.mkdir(mode=0)
+        try:
+            child = str(blocked / "child")
+            for command in (["target"], ["status"], [*store, "mcp"]):
+                for entry in (python, [str(native)]):
+                    result = subprocess.run(
+                        [*entry, *command, "--harness", "pi", "--scope", "profile", "--root", child],
+                        env=env, capture_output=True, text=True, timeout=10,
+                    )
+                    assert result.returncode == 1 and not result.stdout, command
+                    error = json.loads(result.stderr)
+                    assert error["error"] == "io_or_data_error" and child in error["message"], error
+        finally:
+            blocked.chmod(0o700)
         fixture = base / "source"
         fixture.mkdir()
         (fixture / "SKILL.md").write_text("---\nname: order-fixture\ndescription: Test order\n---\nBody\n")

@@ -671,6 +671,55 @@ def native_backup_parity(driver: Path) -> None:
                     "--sha256", hashlib.sha256(data).hexdigest(), "--output", str(base / "unused"))
 
 
+def concurrent_restore_parity(driver: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from skillstore import tracking
+    from skillstore.backup import backup_hermes
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-concurrent-restore-") as folder:
+        root = Path(folder).resolve()
+        profile = root / "profile"
+        skills = profile / "skills"
+        files = skills / "demo"
+        files.mkdir(parents=True)
+        (files / "SKILL.md").write_text("Concurrent restore fixture.")
+        for i in range(60):
+            (files / f"note-{i}.txt").write_text(f"Supporting file {i}.\n" * 80)
+        vault = root / "vault"
+        vault.mkdir(mode=0o700)
+        backup = backup_hermes(str(profile), str(root / "skills.tar.gz"))
+        snapshot = tracking.create_snapshot(str(vault), str(skills))
+        commands = [
+            ["restore-hermes", backup["archive"], "--sha256", backup["sha256"]],
+            ["tracking", "--directory", str(vault), "restore", snapshot["snapshot"]],
+        ]
+        for args in commands:
+            parent = root / args[0]
+            parent.mkdir(mode=0o700)
+            output = parent / "new"
+            gate = Barrier(4)
+
+            def restore():
+                gate.wait(timeout=15)
+                return subprocess.run([str(cli), *args, "--output", str(output)],
+                                      capture_output=True, text=True, timeout=30)
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [pool.submit(restore) for _ in range(4)]
+                results = [future.result() for future in futures]
+            assert sorted(r.returncode for r in results) == [0, 3, 3, 3], results
+            for result in results:
+                if result.returncode:
+                    assert not result.stdout and json.loads(result.stderr)["error"] == "conflict"
+            assert list(parent.iterdir()) == [output], "concurrent restore left a staging copy"
+            for source in files.iterdir():
+                restored = output / "skills" / "demo" / source.name
+                assert restored.read_bytes() == source.read_bytes()
+                assert stat.S_IMODE(restored.stat().st_mode) == 0o600
+
+
 def automatic_hermes_backup_parity(driver: Path) -> None:
     from concurrent.futures import ThreadPoolExecutor
     from skillstore.backup import backup_hermes_if_changed
@@ -2004,6 +2053,8 @@ def main() -> None:
         if driver.with_name("skillstore-rust").is_file():
             native_backup_parity(driver)
             print("PASS: Hermes and tracking backups restore across Python and Rust")
+            concurrent_restore_parity(driver)
+            print("PASS: concurrent Hermes and tracking restores leave one private tree each")
             automatic_hermes_backup_parity(driver)
             print("PASS: automatic Hermes backups deduplicate, protect retained history, and restore with either CLI")
             from qualify_auto_sync import qualify_all

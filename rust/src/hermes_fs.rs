@@ -677,8 +677,12 @@ fn restore_archive(source: &str, sha256: &str, output: &str, private: bool) -> i
     {
         return Err(integrity("archive changed while restoring"));
     }
-    // Avoid extracting another complete tree when retrying a restore. The
-    // no-replace rename below still arbitrates concurrent publishers.
+    // Serialize the existence check and extraction across native restores
+    // sharing a parent. Recheck the parent after waiting. The final rename
+    // still refuses to replace entries created by non-cooperating writers.
+    let _lock = FlockGuard::acquire(&parent, FlockOperation::LockExclusive)?;
+    same_directory(parent_path, &parent)?;
+    private_directory(&parent)?;
     match statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         Err(rustix::io::Errno::NOENT) => {}

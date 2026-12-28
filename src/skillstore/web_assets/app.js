@@ -706,19 +706,22 @@ async function reviewerAdministration(view, status, active, current) {
     const releases = matching(source.releases, query.value);
     const proposals = matching(source.proposals, query.value);
     const submissions = matching(source.submissions, query.value);
+    const filtering = query.value.trim().length > 0;
     summary.replaceChildren(
       metric('Catalog releases', releases.length), metric('Open proposals', proposals.length),
       metric('Agent submissions', submissions.length),
     );
     queue.replaceChildren(
-      queueSection('Catalog releases', 'No catalog release matches this search.', releases, item => {
+      queueSection('Catalog releases', filtering ? 'No catalog release matches this search.' :
+        'No pending catalog releases.', releases, item => {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'CATALOG RELEASE', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
           el('p', item.description), el('p', 'Pending independent review.', 'queue-meta'),
           button('Open release review', () => openDetail(true, item, item.version), 'primary'));
         return card;
       }),
-      queueSection('Open proposals', 'No open proposal matches this search.', proposals, item => {
+      queueSection('Open proposals', filtering ? 'No open proposal matches this search.' :
+        'No open proposals.', proposals, item => {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'PROPOSAL', 'queue-kicker'), el('h4', `${item.skill} · ${item.id}`),
           el('p', `Base ${item.base_version} · ${item.submitted_by.actor}`),
@@ -726,7 +729,8 @@ async function reviewerAdministration(view, status, active, current) {
           button('Open proposal review', () => openDetail(false, item), 'primary'));
         return card;
       }),
-      queueSection('Agent submissions', submissionCursor ? 'No loaded agent submission matches this search.' :
+      queueSection('Agent submissions', !filtering ? 'No pending agent submissions.' :
+        submissionCursor ? 'No loaded agent submission matches this search.' :
         'No agent submission matches this search.', submissions, item => {
         const card = el('article', null, 'panel queue-card');
         card.append(el('p', 'AGENT SUBMISSION', 'queue-kicker'), el('h4', `${item.name} ${item.version}`),
@@ -740,7 +744,10 @@ async function reviewerAdministration(view, status, active, current) {
     queue.lastElementChild.append(more);
     const total = releases.length + proposals.length + submissions.length;
     if (status.dataset.tone !== 'error') {
-      status.textContent = `${total} matching review ${total === 1 ? 'item' : 'items'}.` + partialScope();
+      const items = total === 1 ? 'item' : 'items';
+      const count = filtering ? `${total} matching review ${items}.`
+        : total ? `${total} ${items} waiting for review.` : 'Nothing is waiting for review.';
+      status.textContent = count + partialScope();
     }
   };
   const loadMore = async () => {

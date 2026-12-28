@@ -210,22 +210,47 @@ class Handler(BaseHTTPRequestHandler):
         digest = self._bearer_digest()
         return self._token_actor(digest) if digest else None
 
-    def _browser_cookie(self, selector: str) -> str:
+    def _browser_cookie_prefix(self) -> str:
+        address, port = self.server.server_address[:2]
+        if address != '127.0.0.1' or self.client_address[0] != address or port < 1024:
+            return BROWSER_COOKIE_PREFIX
+        authority = f'{address}:{port}'
+        matching = (
+            self.headers.get_all('Host') == [authority]
+            and self.headers.get_all('Origin') == [f'http://{authority}']
+            and not any(name.lower() in {
+                'forwarded', 'via', 'x-real-ip', 'x-original-host', 'x-original-url', 'x-rewrite-url'
+            } or name.lower().startswith('x-forwarded-') for name in self.headers)
+        )
+        agents = self.headers.get_all('User-Agent', [])
+        if not matching or len(agents) != 1:
+            return BROWSER_COOKIE_PREFIX
+        agent = agents[0]
+        if (
+            len(agent) <= 1024
+            and all(mark in agent for mark in ('AppleWebKit/', 'Version/', 'Safari/'))
+            and not any(mark in agent for mark in ('Chrome/', 'Chromium/', 'Edg/', 'OPR/'))
+        ):
+            return f'soulsteads-skillstore-local-{port}_'
+        return BROWSER_COOKIE_PREFIX
+    def _browser_cookie(self, prefix: str, selector: str) -> str:
         try:
-            cookie = SimpleCookie(self.headers.get('Cookie', '')).get(BROWSER_COOKIE_PREFIX + selector)
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get(prefix + selector)
         except CookieError:
             return ''
         return cookie.value if cookie else ''
 
-    def _set_browser_cookie(self, selector: str, value: str, max_age: int) -> str:
-        return (f'{BROWSER_COOKIE_PREFIX}{selector}={value}; Path={BROWSER_PATH}; '
-                f'Secure; HttpOnly; SameSite=Strict; Max-Age={max_age}')
+    def _set_browser_cookie(self, prefix: str, selector: str, value: str, max_age: int) -> str:
+        secure = 'Secure; ' if prefix == BROWSER_COOKIE_PREFIX else ''
+        return (f'{prefix}{selector}={value}; Path={BROWSER_PATH}; '
+                f'{secure}HttpOnly; SameSite=Strict; Max-Age={max_age}')
 
     def _browser_request(self, action: str) -> None:
         # Every browser request needs a non-simple header. No CORS access is granted.
         selector = self.headers.get('X-Skillstore-Session')
         if not selector or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
             raise PermissionDenied('this action requires a same-origin browser request')
+        prefix = self._browser_cookie_prefix()
         if action == 'session':
             digest = self._bearer_digest()
             if selector != 'connect' or not digest:
@@ -241,7 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                     del self.browser_sessions[next(iter(self.browser_sessions))]
                 self.browser_sessions[key] = (selector, digest, now_seconds + BROWSER_TTL)
             self._send(200, {'ok': True, 'selector': selector},
-                       cookie=self._set_browser_cookie(selector, key, BROWSER_TTL))
+                       cookie=self._set_browser_cookie(prefix, selector, key, BROWSER_TTL))
             return
 
         if not re.fullmatch(r'[A-Za-z0-9_-]{32}', selector):
@@ -249,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         # Read the complete RPC before checking its authority. Receiving a body
         # can block while this session expires, signs out, or loses its grant.
         rpc = self._read_rpc() if action == 'rpc' else None
-        key = self._browser_cookie(selector)
+        key = self._browser_cookie(prefix, selector)
         with self.browser_lock:
             lease = self.browser_sessions.get(key)
             if lease and lease[0] == selector:
@@ -258,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 lease = None
         if action == 'logout':
-            self._send(200, {'ok': True}, cookie=self._set_browser_cookie(selector, '', 0))
+            self._send(200, {'ok': True}, cookie=self._set_browser_cookie(prefix, selector, '', 0))
             return
         try:
             if lease is None or lease[2] <= monotonic():
@@ -277,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
             body = web.asset_bytes(filename)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
+            if content_type == "text/html":
+                self.send_header("X-Soulsteads-Product", "skillstore")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")

@@ -179,6 +179,7 @@ def test_browser_routes_and_authentication():
                 response = conn.getresponse()
                 assert response.status == 200
                 assert response.getheader('Content-Type', '').startswith(content_type)
+                assert response.getheader('X-Soulsteads-Product') == ('skillstore' if path == '/' else None)
                 assert response.getheader('Cache-Control') == 'no-store'
                 assert "frame-ancestors 'none'" in response.getheader('Content-Security-Policy', '')
                 body = response.read()
@@ -293,3 +294,37 @@ def test_shared_theme_assets_match_independent_public_pin():
     assert pin['source_commit'] == 'ea2e08ec4a86508fa34d7a32b639c0ee8504b59a'
     assert pin['components']['ui-theme']['bytes'] == 2187
     assert pin['components']['ui-theme']['file'] == 'theme.css'
+
+
+def test_webkit_session_cookie_is_bound_to_direct_loopback(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    agent = 'Mozilla/5.0 AppleWebKit/605.1.15 Version/60.5 Safari/605.1.15'
+    with registry.make_server(store.root, port=0, require_token_for_read=True, quiet=True) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            origin = f'http://127.0.0.1:{server.server_port}'
+            native = {'Origin': origin, 'User-Agent': agent, 'Sec-Fetch-Site': 'same-origin'}
+            with rpc_client(origin) as post:
+                connect = {
+                    'Authorization': f'Bearer {token}',
+                    'X-Skillstore-Session': 'connect',
+                }
+                status, headers, body = post('/v1/browser/session', native | connect)
+                assert status == 200
+                cookie, *attributes = headers['set-cookie'].split('; ')
+                assert cookie.startswith(f'soulsteads-skillstore-local-{server.server_port}_')
+                assert {'HttpOnly', 'SameSite=Strict', 'Path=/v1/browser/'} <= set(attributes)
+                assert 'Secure' not in attributes
+                authenticated = native | {'Cookie': cookie, 'X-Skillstore-Session': body['selector']}
+                assert post('/v1/browser/rpc', authenticated)[2]['result']['review'] is True
+                assert post('/v1/browser/rpc', authenticated | {'X-Forwarded-Proto': 'https'})[0] == 401
+                assert post('/v1/browser/rpc', authenticated | {'Origin': 'https://example.invalid'})[0] == 401
+                assert post('/v1/browser/rpc', authenticated | {'Host': 'localhost'})[0] == 401
+                assert post('/v1/browser/rpc', authenticated | {'User-Agent': 'Chromium/143'})[0] == 401
+                assert post('/v1/browser/logout', authenticated)[0] == 200
+                assert post('/v1/browser/rpc', authenticated)[0] == 401
+        finally:
+            server.shutdown()
+            worker.join()

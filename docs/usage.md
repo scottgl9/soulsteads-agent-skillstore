@@ -86,6 +86,19 @@ switch to plain HTTP to resolve trust errors.
 Omitting `--private-read` permits anonymous inspection, including pending
 candidates and proposals. Keep separate tokens for agents and reviewers.
 
+## Open the Linux desktop app
+
+Install the [Skillstore desktop app](https://github.com/soulsteads/soulsteads-platform/blob/main/docs/desktop-apps.md),
+start the local registry listener, and open the console from the same graphical session.
+
+```sh
+soulsteads-skillstore app
+```
+
+Use `app --port PORT` for an alternate loopback port. The candidate Rust CLI
+uses the same `app` command. Sign in using your existing registry token in
+the Skillstore console.
+
 ## Background listener
 
 ### Prepare a service without provisioning a registry

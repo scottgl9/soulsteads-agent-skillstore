@@ -7,7 +7,10 @@ use skillstore_port::{
     registry::{Registry, RegistryError},
     validation,
 };
-use std::{collections::BTreeMap, env, process::ExitCode};
+use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
+
+#[path = "../product_app/product_app.rs"]
+mod product_app;
 
 const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets)
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
@@ -15,7 +18,7 @@ Local: init, validate, search, inspect, submit, review, withdraw, audit, verify,
 Targets: target, install, preview, status, rollback, uninstall, session-begin, session-end
 Registry access: serve, token, revoke, mcp, tracked.
   Optional loopback settings: serve --web-settings FILE [--private-read].
-Operations: service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
+Operations: app, service, migrate-state, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
 Profile change submission: auto-sync (reads a scoped reconciler request from stdin).
@@ -1397,6 +1400,24 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let result = parse_global(&args).and_then(|(global, cmd, args)| {
+        if cmd == "app" {
+            let options = Options::parse(args, &["port", "open-setup"], &[])?;
+            options.arity(0, 0)?;
+            let port = options
+                .get("port")
+                .map(|raw| {
+                    raw.parse::<u16>()
+                        .map_err(|_| Failure::usage("Choose a nonzero local port."))
+                })
+                .transpose()?;
+            return product_app::launch(
+                "skillstore",
+                port,
+                options.get("open-setup").map(Path::new),
+            )
+            .map(|()| None)
+            .map_err(Failure::io);
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
             native_special(&global, cmd, args)

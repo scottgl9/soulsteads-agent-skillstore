@@ -5,6 +5,9 @@
 //! Dispatch, authorization and registry changes are outside the transport.
 //! No request payloads, credentials or parser errors are logged here.
 
+#[path = "product_app/loopback_cookie.rs"]
+mod loopback_cookie;
+
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::{
     body::{Bytes, Incoming},
@@ -134,6 +137,8 @@ impl HttpServer {
         let handler = Arc::new(handler);
         let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
         let dispatch_slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+        let bound = self.listener.local_addr()?;
+        let local_browser = (bound.ip() == std::net::Ipv4Addr::LOCALHOST).then_some(bound);
         loop {
             let permit = permits
                 .clone()
@@ -149,6 +154,7 @@ impl HttpServer {
             let assets = self.assets;
             let browser = self.browser.clone();
             let dispatch_slots = dispatch_slots.clone();
+            let local_browser = local_browser.filter(|address| address.ip() == peer.ip());
             tokio::spawn(async move {
                 let service = service_fn(move |request| {
                     respond(
@@ -157,6 +163,7 @@ impl HttpServer {
                         health.clone(),
                         assets,
                         browser.clone(),
+                        local_browser,
                         dispatch_slots.clone(),
                     )
                 });
@@ -219,6 +226,7 @@ fn internal_error() -> Reply {
 }
 
 fn asset_reply(asset: StaticAsset) -> Reply {
+    let is_html = asset.content_type.split(';').next() == Some("text/html");
     let content_type = format!("{}; charset=utf-8", asset.content_type);
     let (Ok(content_type), Ok(csp)) = (
         HeaderValue::from_str(&content_type),
@@ -226,13 +234,17 @@ fn asset_reply(asset: StaticAsset) -> Reply {
     ) else {
         return internal_error();
     };
-    Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(CONTENT_TYPE, content_type)
         .header(CACHE_CONTROL, "no-store")
         .header("referrer-policy", "no-referrer")
         .header("x-content-type-options", "nosniff")
-        .header("content-security-policy", csp)
+        .header("content-security-policy", csp);
+    if is_html {
+        response = response.header("x-soulsteads-product", "skillstore");
+    }
+    response
         .body(Full::new(Bytes::from_static(asset.bytes)))
         .expect("response headers are valid")
 }
@@ -264,6 +276,7 @@ async fn respond<H>(
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
     browser: Option<Arc<BrowserHandler>>,
+    local_browser: Option<SocketAddr>,
     dispatch_slots: Arc<Semaphore>,
 ) -> Result<Reply, Infallible>
 where
@@ -296,7 +309,14 @@ where
     if let Some(browser) = browser {
         if request.uri().authority().is_none() {
             if let Some(action) = BrowserAction::from_path(path) {
-                return Ok(respond_browser(request, action, browser, dispatch_slots).await);
+                return Ok(respond_browser(
+                    request,
+                    action,
+                    browser,
+                    local_browser,
+                    dispatch_slots,
+                )
+                .await);
             }
         }
     }
@@ -437,8 +457,26 @@ fn browser_value(value: &str, len: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-fn session_cookie(headers: &HeaderMap, selector: &str) -> Option<String> {
-    let name = format!("{COOKIE_PREFIX}{selector}");
+fn local_browser_prefix(headers: &HeaderMap, address: Option<SocketAddr>) -> Option<String> {
+    let authority = address?.to_string();
+    let origin = format!("http://{authority}");
+    if single_header(headers, "host").ok().flatten() != Some(&authority)
+        || single_header(headers, "origin").ok().flatten() != Some(&origin)
+    {
+        return None;
+    }
+    loopback_cookie::for_request(
+        "skillstore",
+        &origin,
+        headers
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_bytes())),
+    )
+    .map(|name| name + "_")
+}
+
+fn session_cookie(headers: &HeaderMap, prefix: &str, selector: &str) -> Option<String> {
+    let name = format!("{prefix}{selector}");
     let mut cookie = None;
     for header in headers.get_all(COOKIE) {
         for pair in header.to_str().ok()?.split(';') {
@@ -463,6 +501,7 @@ async fn respond_browser(
     request: Request<Incoming>,
     action: BrowserAction,
     handler: Arc<BrowserHandler>,
+    local_browser: Option<SocketAddr>,
     dispatch_slots: Arc<Semaphore>,
 ) -> Reply {
     let headers = request.headers();
@@ -479,6 +518,8 @@ async fn respond_browser(
     {
         return browser_forbidden("this action requires a same-origin browser request");
     }
+    let local_prefix = local_browser_prefix(headers, local_browser);
+    let prefix = local_prefix.as_deref().unwrap_or(COOKIE_PREFIX);
     let work = if matches!(action, BrowserAction::Connect) {
         match single_header(headers, AUTHORIZATION.as_str()) {
             Ok(Some(auth)) if selector == "connect" && !auth.is_empty() => {
@@ -494,7 +535,7 @@ async fn respond_browser(
         }
         let session = BrowserSession {
             selector: selector.to_owned(),
-            cookie: session_cookie(headers, selector),
+            cookie: session_cookie(headers, prefix, selector),
         };
         if matches!(action, BrowserAction::Rpc) {
             // Neither session expiry nor token/grant authority is checked until
@@ -512,10 +553,15 @@ async fn respond_browser(
             BrowserRequest::Logout(session)
         }
     };
-    run_dispatch(dispatch_slots, move || handler(work), browser_reply).await
+    run_dispatch(
+        dispatch_slots,
+        move || handler(work),
+        |reply| browser_reply(reply, prefix),
+    )
+    .await
 }
 
-fn browser_reply(result: BrowserReply) -> Reply {
+fn browser_reply(result: BrowserReply, prefix: &str) -> Reply {
     let (selector, cookie, age, body) = match result {
         BrowserReply::Connected { selector, cookie } => {
             let body = json!({"ok": true, "selector": selector});
@@ -524,8 +570,13 @@ fn browser_reply(result: BrowserReply) -> Reply {
         BrowserReply::LoggedOut { selector } => (selector, String::new(), 0, json!({"ok":true})),
         BrowserReply::Rpc(result) => return rpc_reply(result),
     };
+    let secure = if prefix == COOKIE_PREFIX {
+        "Secure; "
+    } else {
+        ""
+    };
     let cookie = format!(
-        "{COOKIE_PREFIX}{selector}={cookie}; Path={BROWSER_PATH}; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"
+        "{prefix}{selector}={cookie}; Path={BROWSER_PATH}; {secure}HttpOnly; SameSite=Strict; Max-Age={age}"
     );
     let Ok(cookie) = HeaderValue::from_str(&cookie) else {
         return internal_error();
@@ -538,6 +589,34 @@ fn browser_reply(result: BrowserReply) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_browser_cookie_requires_exact_direct_context() {
+        let address: SocketAddr = "127.0.0.1:8765".parse().unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:8765"));
+        headers.insert("origin", HeaderValue::from_static("http://127.0.0.1:8765"));
+        headers.insert(
+            "user-agent",
+            HeaderValue::from_static(
+                "Mozilla/5.0 AppleWebKit/605.1.15 Version/60.5 Safari/605.1.15",
+            ),
+        );
+        assert_eq!(
+            local_browser_prefix(&headers, Some(address)).as_deref(),
+            Some("soulsteads-skillstore-local-8765_")
+        );
+        assert!(local_browser_prefix(&headers, None).is_none());
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        assert!(local_browser_prefix(&headers, Some(address)).is_none());
+        headers.remove("x-forwarded-proto");
+        headers.append(
+            "origin",
+            HeaderValue::from_static("https://example.invalid"),
+        );
+        assert!(local_browser_prefix(&headers, Some(address)).is_none());
+    }
+
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,

@@ -167,6 +167,9 @@ def parser():
     tracked.add_parser("bootstrap-hermes", help="one-shot preview, confirm, or readback on stdin")
     q=s.add_parser("revoke"); q.add_argument("name")
     q=s.add_parser("serve"); q.add_argument("--host", default="127.0.0.1"); q.add_argument("--port", type=int, default=8765); q.add_argument("--private-read", action="store_true")
+    q = s.add_parser("app", help="open the installed Linux desktop app")
+    q.add_argument("--port", type=int, help="local Skillstore service port")
+    q.add_argument("--open-setup", type=Path, metavar="FILE", help="private setup launcher from the installer")
     q = s.add_parser("service", help="render or install a listener service definition")
     service = q.add_subparsers(dest="service_command", required=True)
     install_service = service.add_parser("install", help="write a new listener service definition without starting it")
@@ -188,6 +191,9 @@ def parser():
 
 def execute(a):
     c=a.command
+    if c == "app":
+        from .desktop import launch
+        return launch(a.port, a.open_setup)
     if c == "git-sources":
         from .git_sources import load_sources
         return [{"name": name, "url": item.url, "revision": item.revision}

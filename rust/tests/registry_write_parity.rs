@@ -94,6 +94,41 @@ struct Server {
     client: reqwest::Client,
 }
 
+#[tokio::test]
+async fn html_document_identifies_skillstore_without_changing_rpc_authority() {
+    let store = Store::new();
+    let server = store.start().await;
+    let origin = server.url.strip_suffix("/v1/rpc").unwrap();
+    let page = server
+        .client
+        .get(format!("{origin}/"))
+        .send()
+        .await
+        .unwrap();
+    assert!(page.status().is_success());
+    assert_eq!(
+        page.headers().get("x-soulsteads-product").unwrap(),
+        "skillstore"
+    );
+    assert!(page
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    let asset = server
+        .client
+        .get(format!("{origin}/ui/app.js"))
+        .send()
+        .await
+        .unwrap();
+    assert!(asset.status().is_success());
+    assert!(asset.headers().get("x-soulsteads-product").is_none());
+    let (status, _) = server.rpc(None, "submit", json!({})).await;
+    assert_eq!(status, 403);
+}
+
 impl Server {
     async fn rpc(&self, token: Option<&str>, method: &str, params: Value) -> (u16, Value) {
         let mut request = self

@@ -1345,6 +1345,14 @@ function instructionDisclosure(active, current, method, params, identity) {
   return details;
 }
 
+function reportDecisionFailure(view, status, error) {
+  if (error instanceof RegistryRejection || error instanceof PackageInputError) status.textContent = error.message;
+  else {
+    view.inert = true;
+    status.textContent = 'Outcome unconfirmed. Close this review and refresh the relevant list to check the decision before trying again.';
+  }
+}
+
 async function openTrackedReview(item) {
   hasProposalDraft = undefined;
   const active = session, version = ++detail;
@@ -1353,6 +1361,7 @@ async function openTrackedReview(item) {
   const ref = { id: item.id };
   $('detail-title').textContent = `Agent review · ${item.name} ${item.version}`;
   $('status').textContent = '';
+  view.inert = false;
   view.replaceChildren(); status.textContent = 'Loading review context…';
   delete status.dataset.tone;
   if (!dialog.open) dialog.showModal();
@@ -1379,8 +1388,11 @@ async function openTrackedReview(item) {
         }
       }
     } catch (error) {
-      if (current()) { status.textContent = error.message; status.dataset.tone = 'error'; }
-    } finally { active.writing = false; $('close').disabled = false; }
+      if (current()) { reportDecisionFailure(view, status, error); status.dataset.tone = 'error'; }
+    } finally {
+      active.writing = false; $('close').disabled = false;
+      if (current() && view.inert) $('close').focus();
+    }
   };
   try {
     const context = await rpc(active, 'tracked_review_context', ref);
@@ -1706,6 +1718,7 @@ async function openDetail(catalog, item, targetVersion = null) {
   const name = item.name, id = item.id;
   $('detail-title').textContent = catalog ? name : `Proposal ${id}`;
   $('status').textContent = '';
+  view.inert = false;
   view.replaceChildren(); status.textContent = 'Loading…';
   if (!dialog.open) dialog.showModal();
   const inspect = async (method, params, output, latest = () => true) => {
@@ -1728,9 +1741,12 @@ async function openDetail(catalog, item, targetVersion = null) {
       await rpc(active, method, params);
       if (current()) await refreshDetail('Registry updated.', {focusProposal: method === 'decide_proposal' ? id : undefined});
     } catch (error) {
-      if (current()) status.textContent = error.message;
+      if (current()) reportDecisionFailure(view, status, error);
     }
-    finally { active.writing = false; $('close').disabled = false; }
+    finally {
+      active.writing = false; $('close').disabled = false;
+      if (current() && view.inert) $('close').focus();
+    }
   };
   try {
     if (!catalog) {

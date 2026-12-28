@@ -103,3 +103,42 @@ for role in local-agent local-reviewer; do
   "$keg/bin/python" -c 'import json,sys; assert json.load(sys.stdin) == []' < "$fixture/$role.json"
 done
 printf '%s\n' 'Verified: packaged launcher reuse without uv, download, or systemd; exact unit and private registry.'
+
+# Rehearse a second installation without contacting the host's user manager.
+# Stop at daemon-reload so the test never attempts to activate a service.
+cat > "$fixture/install-path/systemctl" <<'CONTROL'
+#!/bin/sh
+case "$*" in
+  '--user show-environment') exit 0 ;;
+  '--user cat soulsteads-agent-skillstore.service') exit 1 ;;
+  '--user daemon-reload') exit 91 ;;
+  *) exit 97 ;;
+esac
+CONTROL
+export HOME="$fixture/second" XDG_CONFIG_HOME="$fixture/second/.config"
+mkdir "$HOME"
+handoff() {
+  PATH="$fixture/install-path" "$bash_path" "$repo/install.sh" --service --installed-cli "$launcher"
+}
+if handoff > "$fixture/occupied.log" 2>&1; then exit 1; fi
+grep -F 'Port 8765 is in use or cannot be bound' "$fixture/occupied.log"
+test ! -e "$HOME/.soulsteads"
+test ! -e "$XDG_CONFIG_HOME"
+
+# Let the HTTP server close first, leaving its connection in TIME_WAIT.
+"$keg/bin/python" - <<'PY'
+import socket
+with socket.create_connection(("127.0.0.1", 8765), timeout=5) as client:
+    client.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    while client.recv(65536):
+        pass
+PY
+kill "$pid"
+wait "$pid" || true
+pid=''
+status=0
+handoff > "$fixture/handoff.log" 2>&1 || status=$?
+if [[ $status != 91 ]]; then cat "$fixture/handoff.log" >&2; exit 1; fi
+test -f "$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
+test -d "$HOME/.soulsteads/skillstore/registry"
+printf '%s\n' 'Verified active listener refusal and immediate reuse after shutdown.'

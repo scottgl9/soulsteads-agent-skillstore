@@ -295,7 +295,9 @@ if [[ $service == true ]]; then
       ports=$(ss -Hlt 'sport = :8765') || die 'Could not inspect the service port.'
       [[ -z $ports ]] || die 'Port 8765 is in use. Nothing installed.'
     else
-      "$python" -c 'import socket; sock = socket.socket(); sock.bind(("127.0.0.1", 8765))' 2>/dev/null ||
+      # Match the stable HTTP server's SO_REUSEADDR and listen check. A
+      # stopped server can leave connections in TIME_WAIT on this port.
+      "$python" -c 'import socket; socket.create_server(("127.0.0.1", 8765)).close()' 2>/dev/null ||
         die 'Port 8765 is in use or cannot be bound. Nothing installed.'
     fi
   fi

@@ -42,6 +42,29 @@ fn owned(fd: &impl AsFd, uid: u32) -> Result<(), InitError> {
     Ok(())
 }
 
+// Linux can traverse a known path through a shared directory without
+// permission to list it. Every lookup still uses a no-follow directory fd.
+fn traversal_flags() -> OFlags {
+    #[cfg(target_os = "linux")]
+    {
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        directory_flags()
+    }
+}
+
+fn creation_parent(parent: OwnedFd, uid: u32) -> Result<OwnedFd, InitError> {
+    owned(&parent, uid)?;
+    // O_PATH cannot be synced. Open the same directory for fsync before
+    // creating any entry, without resolving the original path again.
+    #[cfg(target_os = "linux")]
+    let parent = fs::openat(&parent, ".", directory_flags(), Mode::empty())
+        .map_err(phase("open registry parent for sync"))?;
+    Ok(parent)
+}
+
 fn walk(path: &Path, uid: u32) -> Result<(OwnedFd, &OsStr), InitError> {
     // Parse/validate the entire path before mkdir; in particular, never act
     // on a path whose apparent destination changes through '..'.
@@ -61,7 +84,7 @@ fn walk(path: &Path, uid: u32) -> Result<(OwnedFd, &OsStr), InitError> {
         }
     }
     let (destination, parent_path) = names.split_last().ok_or(InitError::InvalidDestination)?;
-    let mut parent = fs::open(anchor, directory_flags(), Mode::empty())
+    let mut parent = fs::open(anchor, traversal_flags(), Mode::empty())
         .map_err(phase("open registry path anchor"))?;
     for &name in parent_path {
         let st = fs::fstat(&parent).map_err(phase("inspect registry ancestor"))?;
@@ -73,12 +96,12 @@ fn walk(path: &Path, uid: u32) -> Result<(OwnedFd, &OsStr), InitError> {
         {
             return Err(InitError::UnsafeParent);
         }
-        parent = match fs::openat(&parent, name, directory_flags(), Mode::empty()) {
+        parent = match fs::openat(&parent, name, traversal_flags(), Mode::empty()) {
             Ok(fd) => fd,
             Err(Errno::NOENT) => {
                 // Disallow creating beneath a directory that an unrelated
                 // account can mutate. Do not adopt a race winner's new path.
-                owned(&parent, uid)?;
+                let parent = creation_parent(parent, uid)?;
                 match fs::mkdirat(&parent, name, DIR) {
                     Ok(()) => {}
                     Err(Errno::EXIST) => return Err(InitError::AlreadyExists),
@@ -99,8 +122,7 @@ fn walk(path: &Path, uid: u32) -> Result<(OwnedFd, &OsStr), InitError> {
             }
         };
     }
-    owned(&parent, uid)?;
-    Ok((parent, destination))
+    Ok((creation_parent(parent, uid)?, destination))
 }
 
 fn inventory(dir: &impl AsFd, expected: &[&[u8]]) -> Result<(), InitError> {
@@ -303,6 +325,47 @@ mod tests {
         }
         assert_eq!(before.ino(), disk::metadata(&empty).unwrap().ino());
         assert_eq!(before.mode(), disk::metadata(&empty).unwrap().mode());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn traverses_search_only_ancestors_but_requires_syncable_creation_parents() {
+        if geteuid().as_raw() == 0 {
+            return;
+        }
+        let dir = fixture();
+        let shared = dir.path().join("soulsteads");
+        let private = shared.join("skillstore");
+        let existing = private.join("empty");
+        disk::create_dir_all(&existing).unwrap();
+        let before = disk::metadata(&existing).unwrap().ino();
+        let mode =
+            |bits| disk::set_permissions(&shared, disk::Permissions::from_mode(bits)).unwrap();
+
+        mode(0o100);
+        assert!(disk::read_dir(&shared).is_err());
+        let fresh = private.join("registry");
+        let nested = private.join("new/registry");
+        let results = [&fresh, &existing, &nested].map(|path| init(path, &[], "a", "human"));
+        mode(0o700);
+        for result in results {
+            result.unwrap();
+        }
+        assert_eq!(disk::metadata(&existing).unwrap().ino(), before);
+        for path in [&fresh, &existing, &nested] {
+            assert!(path.join("store.json").is_file());
+        }
+
+        mode(0o000);
+        let blocked = init(private.join("blocked"), &[], "a", "human");
+        mode(0o300);
+        let direct = init(shared.join("direct"), &[], "a", "human");
+        let indirect = init(shared.join("missing/registry"), &[], "a", "human");
+        mode(0o700);
+        assert!(blocked.is_err() && direct.is_err() && indirect.is_err());
+        assert!(!private.join("blocked").exists());
+        assert!(!shared.join("direct").exists());
+        assert!(!shared.join("missing").exists());
     }
 
     #[test]

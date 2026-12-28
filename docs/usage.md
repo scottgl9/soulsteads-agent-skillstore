@@ -204,9 +204,15 @@ soulsteads-skillstore service start
 For a system listener, use a dedicated pre-existing non-root account. The unit
 is installed under the fixed root-protected `/etc/systemd/system/` directory;
 the registry directory must already be accessible to the selected account.
-Create and initialize the registry as that account under
-`/var/lib/soulsteads/skillstore/registry`, not in `/etc`. As administrator,
-provision `/etc/soulsteads/skillstore/listener.json` as a root-owned regular file
+As administrator, create `/var/lib/soulsteads/skillstore` with mode 0700
+and ownership assigned to the service account. As that account, initialize
+`/var/lib/soulsteads/skillstore/registry`. The Linux native CLI can traverse
+a root-owned `/var/lib/soulsteads` with mode 0711. The service account needs
+search access to each ancestor and read, write and search access to each
+directory where initialization creates an entry. Use a filesystem that
+supports directory sync. Other platforms still require readable ancestors.
+
+As administrator, provision `/etc/soulsteads/skillstore/listener.json` as a root-owned regular file
 (mode 0600 is sufficient; its parent directories must be root-owned and not
 group/world writable). A shared system ancestor can use mode 0711. On Linux,
 an ordinary-user dry-run can traverse that ancestor without listing it, provided

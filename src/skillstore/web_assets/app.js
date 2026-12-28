@@ -178,7 +178,29 @@ function pre(value) {
   return el('pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
 }
 const browserSessionKey = 'skillstore-session-selector';
+// The desktop shell uses an isolated WebKit profile. The selector is only
+// useful with the server's separate HttpOnly cookie and is not a bearer key.
+const desktopSession = location.protocol === 'http:' && location.hostname === '127.0.0.1'
+  && /^\d+$/.test(location.port) && Number(location.port) >= 1024
+  && navigator.userAgent.endsWith(' SoulsteadsDesktop/skillstore');
 function savedSelector(value) {
+  try {
+    if (desktopSession) {
+      if (value === undefined) {
+        const saved = localStorage.getItem(browserSessionKey);
+        if (saved) return saved;
+        const previous = sessionStorage.getItem(browserSessionKey);
+        if (/^[A-Za-z0-9_-]{32}$/.test(previous || '')) {
+          localStorage.setItem(browserSessionKey, previous);
+          sessionStorage.removeItem(browserSessionKey);
+        }
+        return previous;
+      }
+      if (value === null) { localStorage.removeItem(browserSessionKey); sessionStorage.removeItem(browserSessionKey); }
+      else { localStorage.setItem(browserSessionKey, value); sessionStorage.removeItem(browserSessionKey); }
+      return;
+    }
+  } catch { /* Fall back to this tab if persistent storage is unavailable. */ }
   try {
     if (value === undefined) return sessionStorage.getItem(browserSessionKey);
     if (value === null) sessionStorage.removeItem(browserSessionKey);

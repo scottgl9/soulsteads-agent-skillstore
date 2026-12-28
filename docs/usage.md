@@ -298,7 +298,12 @@ trusted registry host for access tokens, reviewer policy, and backups. Manage
 local installations with the CLI or MCP, not the registry browser. With the Python
 service over HTTPS or on localhost, the dashboard reconnects after a refresh in
 the same tab. It uses a separate HttpOnly cookie for up to eight hours, not a
-saved access token. Select **Disconnect** to end the browser session and clear
+saved access token. The isolated Linux desktop profile on `http://127.0.0.1`
+with a port of at least 1024 also retains the nonsecret session selector across
+closing and reopening the app. The selector still needs its separate HttpOnly
+cookie and the running service's authorization; no access token is stored in
+browser storage. Other browser tabs keep their selectors only for that tab.
+Select **Disconnect** to end the browser session and clear
 the displayed data. Restarting the service or revoking the access token also ends
 the session. The published Rust preview `rust-v0.2.0-beta.1` keeps its bearer
 connection in memory only. The current native candidate built from source adds

@@ -60,6 +60,18 @@ PATH="$work/no-install:${cli%/*}:$PATH" bash -s -- --installed < "$installer" > 
 grep -F 'Ready registry:' "$work/installed-demo.log" > /dev/null
 [[ ! -e $UNEXPECTED_INSTALL_TOOL && ! -e $XDG_CONFIG_HOME && ! -e $service/registry && ! -e $HOME/systemctl-called ]]
 if [[ $(uname -s) == Linux && $EUID != 0 ]]; then
+  # A failed prepare must leave the existing CLI ready to retry after fixing
+  # the config directory, without stranding a registry or either token.
+  mkdir -m 500 "$XDG_CONFIG_HOME"
+  if PATH="$work/no-install:$PATH" bash -s -- --prepare-service < "$installer" > "$work/readonly.log" 2>&1; then
+    printf '%s\n' 'Unexpected service setup under read-only config.' >&2
+    exit 1
+  fi
+  chmod 700 "$XDG_CONFIG_HOME"
+  [[ -z $(ls -A "$XDG_CONFIG_HOME") && ! -e $service/registry ]]
+  [[ ! -e $service/local-agent.token && ! -e $service/local-reviewer.token ]]
+  "$cli" --help >/dev/null
+
   # Preparing a service after a normal install must work in the same HOME.
   if ! PATH="$work/no-install:$PATH" bash -s -- --prepare-service < "$installer" > "$work/prepare.log" 2>&1; then
     cat "$work/prepare.log" >&2

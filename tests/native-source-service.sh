@@ -20,6 +20,21 @@ cp /usr/bin/false "$cli"
 if prepare; then exit 1; fi
 test ! -e "$HOME/.soulsteads/skillstore"
 cp "${1:?supply the source-built native CLI}" "$cli"
+# Check both a blocked ancestor and a linked directory before creating state.
+mkdir "$scratch/blocked" "$scratch/target"
+printf 'untouched' > "$scratch/blocked/systemd"
+ln -s "$scratch/target" "$scratch/linked"
+for bad in blocked linked; do
+    if XDG_CONFIG_HOME="$scratch/$bad" prepare; then exit 1; fi
+    test ! -e "$HOME/.soulsteads/skillstore"
+done
+test "$(cat "$scratch/blocked/systemd")" = untouched
+test -z "$(ls -A "$scratch/target")"
+mkdir -m 500 "$XDG_CONFIG_HOME"
+if prepare; then exit 1; fi
+chmod 700 "$XDG_CONFIG_HOME"
+test -z "$(ls -A "$XDG_CONFIG_HOME")"
+test ! -e "$HOME/.soulsteads/skillstore"
 prepare
 state="$HOME/.soulsteads/skillstore"
 unit="$XDG_CONFIG_HOME/systemd/user/soulsteads-agent-skillstore.service"
@@ -32,5 +47,9 @@ grep -F -- '"--private-read"' "$unit"
 sha256sum "$unit" "$state/local-agent.token" "$state/local-reviewer.token" >"$scratch/installed"
 if prepare; then exit 1; fi
 sha256sum --status -c "$scratch/installed"
+# An empty XDG override and an unset one both select the default config home.
+mkdir "$scratch/default"
+HOME="$scratch/default" XDG_CONFIG_HOME="" prepare
+test -f "$scratch/default/.config/systemd/user/soulsteads-agent-skillstore.service"
 test ! -e "$scratch/calls"
 echo 'PASS private service setup from a native source launcher'

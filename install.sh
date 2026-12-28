@@ -258,7 +258,27 @@ else
     die 'Python 3.11 or newer is required.'
 fi
 
+# Check the path before initializing a registry that a retry cannot replace.
+# The CLI still opens each directory without following links and creates the
+# unit exclusively. This check does not create or remove any directories.
+check_unit_destination() {
+  local rest=${1#/} parent=/ part next
+  [[ $1 != */../* ]] || die "Service unit path must not contain '..': $1"
+  while [[ $rest == */* ]]; do
+    part=${rest%%/*}
+    rest=${rest#*/}
+    [[ -n $part && $part != . ]] || continue
+    next=${parent%/}/$part
+    [[ ! -L $next ]] || die "Service unit path must not traverse a symbolic link: $next"
+    [[ -e $next ]] || break
+    [[ -d $next && -r $next && -x $next ]] || die "Cannot open service unit directory: $next"
+    parent=$next
+  done
+  [[ -w $parent ]] || die "Cannot write service unit under $parent"
+}
+
 if [[ $service == true ]]; then
+  check_unit_destination "$unit"
   for path in "$unit" "$registry" "$token_file" "$reviewer_token"; do
     [[ ! -e $path && ! -L $path ]] || die "Refusing to replace existing Skillstore setup: $path."
   done
@@ -375,7 +395,7 @@ url='http://127.0.0.1:8765'
 "$cli" init "$registry" --reviewer local-reviewer >/dev/null
 "$cli" --store "$registry" --kind agent token local-agent --token-file "$token_file" >/dev/null
 "$cli" --store "$registry" --kind human token local-reviewer --token-file "$reviewer_token" >/dev/null
-"$cli" --store "$registry" service install --user >/dev/null
+XDG_CONFIG_HOME="$config_home" "$cli" --store "$registry" service install --user >/dev/null
 printf 'Registry: %s\n' "$registry"
 printf 'Browser catalog and API: %s/\n' "$url"
 printf 'Agent token file (submit skills): %s\n' "$token_file"

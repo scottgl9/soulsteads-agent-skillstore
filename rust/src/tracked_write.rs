@@ -183,7 +183,6 @@ pub(crate) fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteErr
     let parent_meta = parent.metadata()?;
     private(&parent_meta, uid, true)?;
     let dir = real_root.join("agent-library");
-    let path = dir.join(DB_FILE);
     check_sidecars(&dir, uid)?;
     let create_flags =
         OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::CREATE | OFlags::EXCL;
@@ -202,6 +201,15 @@ pub(crate) fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteErr
         Err(Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
+    connect_existing(&dir, &parent_meta, uid)
+}
+
+fn connect_existing(
+    dir: &Path,
+    parent_meta: &Metadata,
+    uid: u32,
+) -> Result<Connection, TrackedWriteError> {
+    let path = dir.join(DB_FILE);
     let db_meta = fs::symlink_metadata(&path)?;
     private(&db_meta, uid, false)?;
     clean_header(&path, &db_meta)?;
@@ -209,14 +217,14 @@ pub(crate) fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteErr
         &path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
-    let after_parent = fs::symlink_metadata(&dir)?;
+    let after_parent = fs::symlink_metadata(dir)?;
     let after_db = fs::symlink_metadata(&path)?;
     private(&after_parent, uid, true)?;
     private(&after_db, uid, false)?;
-    if !same(&parent_meta, &after_parent) || !same(&db_meta, &after_db) {
+    if !same(parent_meta, &after_parent) || !same(&db_meta, &after_db) {
         return Err(TrackedWriteError::UnsafeStorage);
     }
-    check_sidecars(&dir, uid)?;
+    check_sidecars(dir, uid)?;
     db.busy_timeout(Duration::from_secs(5))?;
     db.set_limit(
         Limit::SQLITE_LIMIT_LENGTH,
@@ -229,6 +237,76 @@ pub(crate) fn open_writer(registry: &Path) -> Result<Connection, TrackedWriteErr
     Ok(db)
 }
 
+/// Admit a private library before announcing HTTP readiness. Ordinary
+/// read-only requests continue to refuse pending rollback journals.
+pub(crate) fn prepare_listener(registry: &Path) -> Result<(), TrackedWriteError> {
+    let dir = registry.join("agent-library");
+    let uid = rustix::process::geteuid().as_raw();
+    let parent = match fs::symlink_metadata(&dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    private(&parent, uid, true)?;
+    check_sidecars(&dir, uid)?;
+    let journal = dir.join("library.sqlite3-journal");
+    if journal.try_exists()? {
+        let path = dir.join(DB_FILE);
+        let meta = fs::symlink_metadata(&path)?;
+        private(&meta, uid, false)?;
+        clean_header(&path, &meta)?;
+        // Opening a writer can itself trigger SQLite recovery. Check the
+        // on-disk application and schema identifiers first (SQLite file
+        // header offsets 68 and 60) and never create missing storage.
+        let db_header = read_prefix::<72>(&path, uid)?;
+        if db_header[68..72] != (APPLICATION_ID as u32).to_be_bytes()
+            || db_header[60..64] != (USER_VERSION as u32).to_be_bytes()
+        {
+            return Err(TrackedReadError::Schema.into());
+        }
+        // SQLite file format, section 4.1. Before the first sync, the
+        // journal magic and record count are zero. Leave other formats alone.
+        let header = read_prefix::<28>(&journal, uid)?;
+        let cold = header[..12] == [0; 12];
+        let sector = u32::from_be_bytes(header[20..24].try_into().unwrap());
+        let page = u32::from_be_bytes(header[24..28].try_into().unwrap());
+        if (!cold && header[..8] != [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7])
+            || ![sector, page]
+                .iter()
+                .all(|n| n.is_power_of_two() && (512..=65536).contains(n))
+        {
+            return Err(TrackedWriteError::NeedsRecovery);
+        }
+
+        let mut db = connect_existing(&dir, &parent, uid)?;
+        // SQLite arbitrates live writers and rolls back hot journals. An
+        // interrupted transaction before the first spill can leave a cold
+        // journal. Only under the write lock, and after schema validation,
+        // let SQLite finalize it by writing the unchanged schema version.
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !validate_schema(&tx)? {
+            return Err(TrackedReadError::Schema.into());
+        }
+        selected_exists(&tx)?;
+        if cold && journal.try_exists()? {
+            tx.pragma_update(None, "user_version", USER_VERSION)?;
+        }
+        tx.commit()?;
+    }
+    crate::tracked_schema::TrackedLibrary::open(registry)?;
+    Ok(())
+}
+
+fn read_prefix<const N: usize>(path: &Path, uid: u32) -> Result<[u8; N], TrackedWriteError> {
+    use std::io::Read;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let mut file = File::from(open(path, flags, Mode::empty())?);
+    private(&file.metadata()?, uid, false)?;
+    let mut bytes = [0; N];
+    file.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub(crate) fn transaction(db: &mut Connection) -> Result<Transaction<'_>, TrackedWriteError> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !validate_schema(&tx)? {
@@ -238,6 +316,21 @@ pub(crate) fn transaction(db: &mut Connection) -> Result<Transaction<'_>, Tracke
         tx.pragma_update(None, "user_version", USER_VERSION)?;
     }
     Ok(tx)
+}
+
+fn save_transaction(
+    db: &mut Connection,
+    expected_revision: i64,
+) -> Result<Transaction<'_>, TrackedWriteError> {
+    // A large first insert can spill pages before SQLite writes the initial
+    // database header. Commit the empty schema first so an interruption
+    // leaves an identifiable, recoverable library. Recheck under each lock.
+    if expected_revision == 0
+        && db.pragma_query_value(None, "application_id", |row| row.get::<_, i64>(0))? == 0
+    {
+        transaction(db)?.commit()?;
+    }
+    transaction(db)
 }
 
 /// Save an immutable private revision. Identical content at the expected head
@@ -267,7 +360,7 @@ pub fn save(root: impl AsRef<Path>, req: SaveRequest<'_>) -> Result<Revision, Tr
     ))?;
     let digest = package::tree_digest(&files);
     let mut db = open_writer(root.as_ref())?;
-    let tx = transaction(&mut db)?;
+    let tx = save_transaction(&mut db, req.expected_revision)?;
     let current = {
         let mut statement = tx.prepare(&format!(
             r#"SELECT {ROW_COLUMNS} FROM "revisions" WHERE "owner"=?1 AND "name"=?2 ORDER BY "revision" DESC LIMIT 1"#
@@ -550,6 +643,67 @@ mod tests {
             original.digest
         );
         assert_eq!(library.list("worker:One", None).unwrap()[0].revision, 2);
+    }
+
+    #[test]
+    fn first_save_has_a_committed_schema_before_inserting_data() {
+        let root = tempfile::tempdir().unwrap();
+        let mut db = open_writer(root.path()).unwrap();
+        save_transaction(&mut db, 0).unwrap().rollback().unwrap();
+        assert!(validate_schema(&db).unwrap());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM revisions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn listener_does_not_initialize_or_rewrite_a_clean_library() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("agent-library");
+        prepare_listener(root.path()).unwrap();
+        assert!(!dir.exists());
+
+        let mut writer = open_writer(root.path()).unwrap();
+        transaction(&mut writer).unwrap().commit().unwrap();
+        drop(writer);
+        let path = dir.join(DB_FILE);
+        let before = fs::read(&path).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        prepare_listener(root.path()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn listener_refuses_unrecognized_and_unsafe_sidecars_unchanged() {
+        let root = tempfile::tempdir().unwrap();
+        let mut writer = open_writer(root.path()).unwrap();
+        transaction(&mut writer).unwrap().commit().unwrap();
+        drop(writer);
+        let dir = root.path().join("agent-library");
+        let path = dir.join(DB_FILE);
+        let before = fs::read(&path).unwrap();
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = dir.join(format!("{DB_FILE}{suffix}"));
+            let mut file = File::create_new(&sidecar).unwrap();
+            use std::{io::Write, os::unix::fs::PermissionsExt};
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .unwrap();
+            file.write_all(&[42; 512]).unwrap();
+            drop(file);
+            assert!(prepare_listener(root.path()).is_err());
+            assert_eq!(fs::read(&sidecar).unwrap(), [42; 512]);
+            assert_eq!(fs::read(&path).unwrap(), before);
+            fs::remove_file(sidecar).unwrap();
+        }
+        let journal = dir.join("library.sqlite3-journal");
+        symlink(&path, &journal).unwrap();
+        assert!(prepare_listener(root.path()).is_err());
+        assert_eq!(fs::read_link(journal).unwrap(), path);
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]

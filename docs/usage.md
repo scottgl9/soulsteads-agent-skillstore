@@ -1086,6 +1086,22 @@ selected local skills directory, while the store journal protects registry
 metadata. Any failed mutation in either domain may have taken effect: inspect
 the applicable target or store before retrying.
 
+#### Recover private revision history
+
+On startup the native registry listener checks the private library before it
+reports readiness. SQLite can roll back an interrupted save in a recognized
+library. Wait for an active writer to finish before restarting the listener.
+The standalone `verify` command checks the global registry. After a restart,
+also check `tracked profile`, `tracked history NAME` and a saved download
+with the appropriate agent token.
+
+If startup still fails, stop all writers and preserve a private copy of the
+whole registry, including `agent-library/` and all SQLite sidecars. Never
+delete a journal to force startup. A database without a recognizable header
+can occur if an older build stopped during its first save. Use a compatible
+runtime on a separate copy to recover or restore a known-good, consistent
+backup. Check the last committed revision before retrying a save.
+
 #### Back up or restore a consistent store and target
 
 `status` does not initialize an unused target. On an existing managed target it

@@ -201,6 +201,7 @@ pub fn serve(
         .to_owned();
     let version = env!("CARGO_PKG_VERSION");
     let info = crate::recovery::open(&root)?.info(&location, version)?;
+    crate::tracked_write::prepare_listener(&root)?;
     let store_id = info["store_id"]
         .as_str()
         .ok_or_else(|| io::Error::other("registry has no store id"))?

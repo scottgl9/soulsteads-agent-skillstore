@@ -117,6 +117,52 @@ def registry_read_parity(driver: Path) -> None:
         assert_same_release()
 
 
+def private_restart_parity(driver: Path) -> None:
+    from qualify_cutover import listener
+    from skillstore.agent_library import AgentLibrary
+    from skillstore.remote import RemoteStore
+    from skillstore.server import add_token
+
+    cli = driver.with_name("skillstore-rust")
+    with tempfile.TemporaryDirectory(prefix="skillstore-restart-") as folder:
+        root = Path(folder).resolve() / "registry"
+        local = LocalStore.init(root, ["reviewer"])
+        agent = add_token(root, "fixture-agent", "agent")
+        library = AgentLibrary(local, {"actor": "fixture-agent", "kind": "agent", "authenticated": True})
+        packed = package.pack({"SKILL.md": (b"---\nname: fixture\ndescription: Restart\n---\nBody\n", False)})
+        revision = library.tracked_save(base64.b64encode(packed).decode(), 0)
+        ticket = library.tracked_submit("fixture", 1, "1.1.0")
+        db = root / "agent-library/library.sqlite3"
+        journal = db.with_name(db.name + "-journal")
+        # Exit without committing or closing the connection. A small cache
+        # forces the large write to spill pages before the process exits.
+        for size in (500000, 150):
+            subprocess.run([sys.executable, "-c", """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute('PRAGMA synchronous=FULL')
+db.execute('PRAGMA cache_size=2')
+db.execute('BEGIN IMMEDIATE')
+db.execute('UPDATE revisions SET bundle=zeroblob(?)', (int(sys.argv[2]),))
+os._exit(0)
+""", str(db), str(size)], check=True, timeout=10)
+            assert journal.exists()
+            assert (journal.read_bytes()[0] != 0) == (size == 500000)
+            before = db.read_bytes(), journal.read_bytes()
+            # Global, read-only diagnostics must not recover private data.
+            assert json.loads(call(cli, "--store", str(root), "verify"))["ok"]
+            assert before == (db.read_bytes(), journal.read_bytes())
+            with listener([cli], root, dict(os.environ), "native restart") as port:
+                assert not journal.exists(), "announced readiness with an unrecovered private library"
+                remote = RemoteStore(f"http://127.0.0.1:{port}", agent)
+                assert remote._call("tracked_history", name="fixture") == [revision]
+                assert remote._call("tracked_profile")["revisions"] == 1
+                data = remote._call("tracked_package", name="fixture", revision=1)
+                assert base64.b64decode(data["package_b64"]) == packed
+            assert library.tracked_save(base64.b64encode(packed).decode(), 1) == revision
+            assert library.tracked_submit("fixture", 1, "1.1.0") == ticket
+
+
 def native_transports_parity(driver: Path) -> None:
     from skillstore import mcp
     from skillstore.agent_library import AgentLibrary
@@ -2062,6 +2108,8 @@ def main() -> None:
             from qualify_instructions import qualify as qualify_instructions
             with tempfile.TemporaryDirectory(prefix="skillstore-instructions-parity-") as folder:
                 qualify_instructions(driver.with_name("skillstore-rust"), Path(folder).resolve())
+            private_restart_parity(driver)
+            print("PASS: native listener recovers interrupted private SQLite writes before readiness")
             native_transports_parity(driver)
             print("PASS: native private HTTP and MCP stdio interoperate with the Python client and state")
             private_listener_parity(driver)

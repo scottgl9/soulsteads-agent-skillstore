@@ -88,9 +88,15 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Open the Linux desktop app
 
-Install the [Skillstore desktop app](https://github.com/soulsteads/soulsteads-platform/blob/d7ead067a01c989709186cd30e2e95821c90d36f/docs/desktop-apps.md)
-by choosing `skillstore` in the Platform installer. Start the local registry
-listener and open the console from the same graphical session.
+From a [Platform source checkout with the Linux build prerequisites](https://github.com/soulsteads/soulsteads-platform/blob/69790c0/docs/desktop-apps.md),
+build and install the desktop app:
+
+```sh
+python3 -B desktop/install_linux.py skillstore
+```
+
+Start the local registry listener and open the console from the same graphical
+session.
 
 ```sh
 soulsteads-skillstore app

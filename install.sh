@@ -344,6 +344,13 @@ with open(sys.argv[1], "rb") as artifact:
 if actual != sys.argv[2]:
     sys.exit("Release wheel checksum mismatch; refusing to install.")
 PY
+    # Resolve and fetch before claiming the permanent path. Keep uv's cache
+    # private to this invocation, even when persistent caching is disabled.
+    staged_uv() {
+      UV_NO_CACHE=0 UV_CACHE_DIR="$stage/uv-cache" uv --no-config --no-python-downloads "$@"
+    }
+    staged_uv pip install --python "$python" --target "$stage/check" --link-mode copy "$stage/$asset" ||
+      die 'Could not prepare stable Skillstore dependencies. Check package index access and constraints, then retry.'
   fi
   if [[ $mode == demo ]]; then
     work=$(mktemp -d "${TMPDIR:-/tmp}/soulsteads-agent-skillstore.XXXXXXXX")
@@ -361,11 +368,13 @@ PY
     trap - EXIT
   else
     cli="$work/venv/bin/soulsteads-skillstore"
-    mv -- "$stage/$asset" "$work/$asset"
-    rmdir -- "$stage"
-    trap - EXIT
-    UV_CACHE_DIR="$work/uv-cache" uv --no-config --no-python-downloads venv --python "$python" "$work/venv"
-    UV_CACHE_DIR="$work/uv-cache" uv --no-config pip install --python "$work/venv/bin/python" "$work/$asset"
+    # Console scripts embed their final interpreter path. Install there from
+    # the staged cache, copying files so cleanup cannot invalidate a launcher.
+    if ! mv -- "$stage/$asset" "$work/$asset" ||
+       ! staged_uv --offline venv --python "$python" "$work/venv" ||
+       ! staged_uv --offline pip install --python "$work/venv/bin/python" --link-mode copy "$work/$asset"; then
+      die "Could not finish the local installation. No launcher was linked. Inspect $work and move this new directory aside before retrying."
+    fi
   fi
   if [[ $mode == demo ]]; then
     run_demo "$cli" "$work" "$mode"

@@ -4,7 +4,7 @@ set -euo pipefail
 installer=${1:-install.sh}
 work=$(mktemp -d "${TMPDIR:-/tmp}/skillstore-install-test.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-export HOME="$work/home" XDG_DATA_HOME="$work/data with spaces" XDG_CONFIG_HOME="$work/config"
+export HOME="$work/home with spaces" XDG_DATA_HOME="$work/data with spaces" XDG_CONFIG_HOME="$work/config"
 export XDG_CACHE_HOME="$work/unavailable-cache" TMPDIR="$work/tmp"
 mkdir -p "$HOME" "$TMPDIR" "$work/fake-bin"
 touch "$XDG_CACHE_HOME"
@@ -30,7 +30,21 @@ grep -F 'Unsafe Skillstore directory' "$work/unsafe-bin.log" >/dev/null
 [[ -z $(ls -A "$work/other") && ! -e "$HOME/.soulsteads/skillstore" ]]
 rm "$HOME/.soulsteads/bin"
 rmdir "$HOME/.soulsteads"
-bash -s < "$installer" > "$work/install.log"
+if grep -q "^native_version=''$" "$installer"; then
+  # The wheel is fetched normally, but its PyYAML dependency is unavailable.
+  # Neither failure may claim the installation path or leave private staging.
+  printf 'PyYAML<6\n' > "$work/constraints.txt"
+  for setting in UV_OFFLINE=1 "UV_CONSTRAINT=$work/constraints.txt"; do
+    if env "$setting" bash -s < "$installer" > "$work/dependency.log" 2>&1; then
+      printf '%s\n' 'Unexpected success with unavailable dependencies.' >&2
+      exit 1
+    fi
+    [[ ! -e $HOME/.soulsteads && -z $(ls -A "$TMPDIR") ]]
+    grep -qF 'Could not prepare stable Skillstore dependencies' "$work/dependency.log"
+  done
+fi
+UV_NO_CACHE=1 bash -s < "$installer" > "$work/install.log"
+[[ -z $(ls -A "$TMPDIR") ]]
 service="$HOME/.soulsteads/skillstore"
 cli="$HOME/.soulsteads/bin/soulsteads-skillstore"
 [[ -x $cli ]] || { printf '%s\n' 'No durable CLI after the default Bash install' >&2; exit 1; }

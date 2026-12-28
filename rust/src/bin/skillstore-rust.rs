@@ -261,6 +261,21 @@ impl From<skillstore_port::managed_install::ManagedError> for Failure {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl From<skillstore_port::tracking::TrackingError> for Failure {
+    fn from(error: skillstore_port::tracking::TrackingError) -> Self {
+        let status = match error.code {
+            "usage_error" => 64,
+            "not_found" => 7,
+            "conflict" => 3,
+            "integrity_error" => 4,
+            "validation_failed" => 2,
+            _ => return Self::io(error),
+        };
+        Self::new(error.code, status, error.message)
+    }
+}
+
 #[derive(Default)]
 struct Options {
     values: BTreeMap<String, Vec<String>>,
@@ -1275,17 +1290,7 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     std::path::Path::new(opts.require("output")?),
                 ),
                 _ => return Err(Failure::usage("expected tracking backup, list, or restore")),
-            }
-            .map_err(|e| {
-                let (code, status) = match e.code {
-                    "usage_error" => ("usage_error", 64),
-                    "not_found" => ("not_found", 7),
-                    "conflict" => ("conflict", 3),
-                    "integrity_error" => ("integrity_error", 4),
-                    _ => ("io_or_data_error", 1),
-                };
-                Failure::new(code, status, e.message)
-            })?;
+            }?;
             Ok(Some(value))
         }
         "backup-hermes" | "restore-hermes" => {
@@ -1316,8 +1321,12 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 )
             }
             .map_err(|e| {
-                if e.kind() == std::io::ErrorKind::AlreadyExists {
-                    Failure::new("conflict", 3, e.to_string())
+                if cmd == "restore-hermes" {
+                    skillstore_port::tracking::TrackingError::from_restore(e).into()
+                } else if e.kind() == std::io::ErrorKind::AlreadyExists {
+                    // Python treats an occupied backup filename as a file
+                    // error, and an occupied restoration tree as a conflict.
+                    Failure::io("backup output already exists")
                 } else {
                     Failure::io(e)
                 }

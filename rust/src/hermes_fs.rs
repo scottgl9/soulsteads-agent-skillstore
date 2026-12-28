@@ -1,5 +1,5 @@
 //! Descriptor-based wrappers around the portable Hermes archive codec.
-use crate::hermes_backup::{inspect, Encoder, Inventory};
+use crate::hermes_backup::{inspect, integrity, Encoder, Inventory};
 use crate::platform::{rename_noreplace, FlockGuard};
 use rustix::fs::{
     fchmod, fstat, mkdirat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, FlockOperation,
@@ -620,7 +620,10 @@ fn open_archive(parent: &File, leaf: &str) -> io::Result<File> {
         || before.st_uid != rustix::process::geteuid().as_raw()
         || before.st_mode & 0o077 != 0
     {
-        return Err(invalid("archive must be an owner-private regular file"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive must be an owner-private regular file within size limits",
+        ));
     }
     let fd = File::from(openat(
         parent,
@@ -629,7 +632,7 @@ fn open_archive(parent: &File, leaf: &str) -> io::Result<File> {
         Mode::empty(),
     )?);
     if stamp(before) != stamp(fstat(&fd)?) {
-        return Err(invalid("archive changed while opening"));
+        return Err(integrity("archive changed while opening"));
     }
     Ok(fd)
 }
@@ -650,7 +653,20 @@ fn restore_archive(source: &str, sha256: &str, output: &str, private: bool) -> i
     let (parent_path, leaf, parent) = named_parent(output)?;
     private_directory(&parent)?;
     let mut scratch = open_scratch(&parent)?;
-    let mut inventory = inspect(&mut archive, &mut scratch, sha256)?;
+    let mut inventory = inspect(&mut archive, &mut scratch, sha256).map_err(|error| {
+        // flate2 reports a bad gzip header as InvalidInput and tar uses
+        // Other for malformed headers. Preserve filesystem errors as I/O.
+        if error.raw_os_error().is_none()
+            && matches!(
+                error.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::Other
+            )
+        {
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        } else {
+            error
+        }
+    })?;
     if original != stamp(fstat(&archive)?)
         || original
             != stamp(statat(
@@ -659,7 +675,14 @@ fn restore_archive(source: &str, sha256: &str, output: &str, private: bool) -> i
                 AtFlags::SYMLINK_NOFOLLOW,
             )?)
     {
-        return Err(invalid("archive changed during validation"));
+        return Err(integrity("archive changed while restoring"));
+    }
+    // Avoid extracting another complete tree when retrying a restore. The
+    // no-replace rename below still arbitrates concurrent publishers.
+    match statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(error) => return Err(error.into()),
     }
     let staging_name = nonce("restore")?;
     mkdirat(&parent, staging_name.as_str(), PRIVATE_DIRECTORY)?;
@@ -683,7 +706,7 @@ fn restore_archive(source: &str, sha256: &str, output: &str, private: bool) -> i
             let mut file = new_file(&dir, leaf)?;
             scratch.seek(SeekFrom::Start(member.offset))?;
             if io::copy(&mut (&mut scratch).take(member.size), &mut file)? != member.size {
-                return Err(invalid("validated skills file is truncated"));
+                return Err(integrity("restored file length does not match the archive"));
             }
             if member.mode & 0o111 != 0 {
                 fchmod(&file, PRIVATE_DIRECTORY)?;

@@ -29,6 +29,27 @@ impl TrackingError {
         }
     }
 
+    /// Both restore commands consume the same private archive format.
+    pub fn from_restore(error: io::Error) -> Self {
+        match error.kind() {
+            io::ErrorKind::AlreadyExists => Self::new(
+                "conflict",
+                "recovery output already exists; choose a new directory",
+            ),
+            io::ErrorKind::InvalidData
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<crate::hermes_backup::ArchiveIntegrity>()) =>
+            {
+                Self::new("integrity_error", error.to_string())
+            }
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
+                Self::new("validation_failed", error.to_string())
+            }
+            _ => Self::from(error),
+        }
+    }
+
     fn bad_id() -> Self {
         Self::new("usage_error", "use an exact snapshot ID from tracking list")
     }
@@ -246,24 +267,7 @@ pub fn restore_snapshot(
     let (_, digest) = parse_snapshot(snapshot)?;
     let archive = format!("{vault}/{PREFIX}{snapshot}{SUFFIX}");
     let mut receipt = crate::hermes_fs::restore_private_archive(&archive, digest, output_name)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::AlreadyExists => TrackingError::new(
-                "conflict",
-                "recovery output already exists; choose a new directory",
-            ),
-            io::ErrorKind::InvalidData
-                if error.to_string() == "skills archive digest does not match" =>
-            {
-                TrackingError::new(
-                    "integrity_error",
-                    "archive SHA-256 does not match the expected digest",
-                )
-            }
-            io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => {
-                TrackingError::new("validation_failed", error.to_string())
-            }
-            _ => TrackingError::from(error),
-        })?;
+        .map_err(TrackingError::from_restore)?;
     receipt["snapshot"] = json!(snapshot);
     Ok(receipt)
 }

@@ -32,6 +32,22 @@ pub struct Inventory {
     pub files: usize,
     pub members: Vec<Member>,
 }
+
+#[derive(Debug)]
+pub(crate) struct ArchiveIntegrity(&'static str);
+
+impl std::fmt::Display for ArchiveIntegrity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ArchiveIntegrity {}
+
+pub(crate) fn integrity(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, ArchiveIntegrity(message))
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -133,12 +149,14 @@ pub fn inspect(
     expected_sha256: &str,
 ) -> io::Result<Inventory> {
     if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(invalid("expected a SHA-256 digest"));
+        return Err(invalid("expected a SHA-256 digest of the backup archive"));
     }
     source.seek(SeekFrom::Start(0))?;
     let sha256 = hash(source)?;
     if !sha256.eq_ignore_ascii_case(expected_sha256) {
-        return Err(invalid("skills archive digest does not match"));
+        return Err(integrity(
+            "archive SHA-256 does not match the expected digest",
+        ));
     }
     if expanded.seek(SeekFrom::End(0))? != 0 {
         return Err(invalid("expanded archive scratch must be empty"));

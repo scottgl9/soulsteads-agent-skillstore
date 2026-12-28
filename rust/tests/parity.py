@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -630,6 +631,44 @@ def native_backup_parity(driver: Path) -> None:
         out = base / "rust-track-restore"
         cmd(*pwd, "restore", peer["snapshot"], "--output", str(out))
         verify(out)
+
+        def refused(status, code, *args):
+            before = set(base.iterdir())
+            result = subprocess.run([str(cli), *args], capture_output=True, text=True, timeout=30)
+            assert result.returncode == status and not result.stdout, result
+            assert json.loads(result.stderr)["error"] == code, result.stderr
+            assert set(base.iterdir()) == before, "failed restore created a staging copy"
+
+        refused(1, "io_or_data_error", "backup-hermes", "--profile-root", str(profile),
+                "--output", py["archive"])
+        assert hashlib.sha256(Path(py["archive"]).read_bytes()).hexdigest() == py["sha256"]
+        hermes = ("restore-hermes", py["archive"], "--output", str(base / "unused"))
+        refused(2, "validation_failed", *hermes, "--sha256", "short")
+        refused(4, "integrity_error", *hermes, "--sha256", "0" * 64)
+        refused(1, "io_or_data_error", "restore-hermes", str(base / "missing"),
+                "--sha256", py["sha256"], "--output", str(base / "unused"))
+        refused(3, "conflict", "restore-hermes", py["archive"], "--sha256", py["sha256"],
+                "--output", str(base / "rust-restore"))
+        refused(3, "conflict", *pwd, "restore", peer["snapshot"], "--output", str(out))
+        verify(out)
+
+        damaged = Path(peer["archive"])
+        damaged.write_bytes(damaged.read_bytes()[:-4])
+        refused(4, "integrity_error", *pwd, "restore", peer["snapshot"], "--output", str(base / "unused"))
+        # A matching digest distinguishes a malformed archive from a changed one.
+        digest = hashlib.sha256(damaged.read_bytes()).hexdigest()
+        refused(2, "validation_failed", "restore-hermes", str(damaged), "--sha256", digest,
+                "--output", str(base / "unused"))
+        broken = peer["snapshot"].replace(peer["sha256"], digest)
+        damaged.rename(snapshots / f"snapshot-{broken}.tar.gz")
+        refused(2, "validation_failed", *pwd, "restore", broken, "--output", str(base / "unused"))
+
+        malformed = base / "invalid.tar.gz"
+        for data in (b"invalid gzip header", gzip.compress(b"x" * 1024)):
+            malformed.write_bytes(data)
+            malformed.chmod(0o600)
+            refused(2, "validation_failed", "restore-hermes", str(malformed),
+                    "--sha256", hashlib.sha256(data).hexdigest(), "--output", str(base / "unused"))
 
 
 def automatic_hermes_backup_parity(driver: Path) -> None:

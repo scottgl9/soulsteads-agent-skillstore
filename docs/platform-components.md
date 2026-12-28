@@ -20,8 +20,11 @@ bash scripts/verify-platform-checkout.sh
 
 The script first checks the canonical Git submodule declaration and reviewed
 gitlink before fetching the exact public commit over HTTPS without credentials.
-It then verifies both committed snapshots (Python helpers and the shared UI) using the pinned Platform consumer verifier, followed by the
-product's independent artifact verifier.
+It then verifies the Python helpers, shared UI, native app launcher and
+user service components against that exact source. The Rust snapshots in
+`rust/src/product_app/` and `rust/src/platform_service/` include the loopback
+cookie and service definition checks. Each bundle has a separate manifest
+digest. The product's independent artifact verifier checks the Python packages.
 CI runs this before using the generated helpers. For an already initialized
 checkout, use the offline verifier directly:
 
@@ -29,15 +32,27 @@ checkout, use the offline verifier directly:
 python3 -B platform/tooling/component_bundle.py verify-consumer \
   --consumer . \
   --bundle src/skillstore/_platform \
-  --commit ea2e08ec4a86508fa34d7a32b639c0ee8504b59a \
+  --commit 036620e2d5f4a76c0acf0cfe7292d133fb213e23 \
   --component python-debian-version \
   --component python-json-pairs \
-  --manifest-sha256 02a2237176be3ff448779361d3e0e8d496f8dcd2c9f51531f675c4e702c05c04
+  --manifest-sha256 51168cf233d20fa237c7ba67ebf7e573900869f4bf3d94dac439d2a04ec5738b
 python3 -B platform/tooling/component_bundle.py verify-consumer \
     --consumer . --bundle src/skillstore/web_assets/platform-ui \
-    --commit ea2e08ec4a86508fa34d7a32b639c0ee8504b59a \
+    --commit 036620e2d5f4a76c0acf0cfe7292d133fb213e23 \
     --component ui-theme \
-    --manifest-sha256 437e13c26a6a4d97e8d50561c93933e665e41c3e5ac8438864a090007af4e97f
+    --manifest-sha256 36570c9179df46af89291ea4fe30d3704b874a67fd4aeddaf815b5e21bbe3379
+python3 -B platform/tooling/component_bundle.py verify-consumer \
+    --consumer . --bundle rust/src/product_app \
+    --commit 036620e2d5f4a76c0acf0cfe7292d133fb213e23 \
+    --component rust-product-app --component rust-loopback-cookie \
+    --manifest-sha256 09c39e0dcef78167862d901b28dd7625eee0b0843a49fb3c026a4ca95cce9f5e
+python3 -B platform/tooling/component_bundle.py verify-consumer \
+    --consumer . --bundle rust/src/platform_service \
+    --commit 036620e2d5f4a76c0acf0cfe7292d133fb213e23 \
+    --component rust-user-service --component rust-systemd-literal \
+    --component rust-service-control --component rust-service-systemd \
+    --component rust-service-launchd \
+    --manifest-sha256 dda77401933d5983554c59b632cd9c4f14529ec3f4be522b57fd30c9f09d9724
 python3 -I -B scripts/verify-platform-components.py
 ```
 
@@ -47,7 +62,7 @@ Review the new Platform source revision independently; update the gitlink,
 generated bundles, manifest pins, and CI's reviewed literals together. Export
 only the selected components from the reviewed commit in the local Platform
 checkout to a new directory outside that checkout. The
-[Platform component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/ea2e08ec4a86508fa34d7a32b639c0ee8504b59a/docs/component-distribution.md)
+[Platform component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/036620e2d5f4a76c0acf0cfe7292d133fb213e23/docs/component-distribution.md)
 explains the export and verification commands. Never edit generated helper
 files or silently update the pin to match changed bundle contents.
 

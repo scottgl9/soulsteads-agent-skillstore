@@ -49,7 +49,17 @@ if prepare; then exit 1; fi
 sha256sum --status -c "$scratch/installed"
 # An empty XDG override and an unset one both select the default config home.
 mkdir "$scratch/default"
-HOME="$scratch/default" XDG_CONFIG_HOME="" prepare
+(
+    export HOME="$scratch/default"
+    unset XDG_CONFIG_HOME
+    "$cli" service status --json > "$scratch/unset"
+    export XDG_CONFIG_HOME=""
+    "$cli" service status --json > "$scratch/empty"
+    cmp "$scratch/unset" "$scratch/empty"
+    "$cli" service uninstall --yes --json > "$scratch/absent"
+    if XDG_CONFIG_HOME=relative "$cli" service status --json; then exit 1; fi
+    prepare
+)
 test -f "$scratch/default/.config/systemd/user/soulsteads-agent-skillstore.service"
 test ! -e "$scratch/calls"
 echo 'PASS private service setup from a native source launcher'

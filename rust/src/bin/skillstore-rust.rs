@@ -1600,6 +1600,12 @@ fn installed_user_web_port() -> Result<Option<u16>> {
 }
 
 fn main() -> ExitCode {
+    // XDG treats an empty override as unset. Normalize it before any threads
+    // start so the installer, desktop and shared service controller agree.
+    #[cfg(target_os = "linux")]
+    if env::var_os("XDG_CONFIG_HOME").is_some_and(|value| value.is_empty()) {
+        env::remove_var("XDG_CONFIG_HOME");
+    }
     let args = env::args().skip(1).collect::<Vec<_>>();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if args

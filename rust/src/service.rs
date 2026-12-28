@@ -464,6 +464,28 @@ fn launchd(
     Ok(format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>SuccessfulExit</key>\n\t\t<false/>\n\t</dict>\n\t<key>Label</key>\n\t<string>{LAUNCHD_LABEL}</string>\n\t<key>ProgramArguments</key>\n\t<array>\n{argv}\t</array>\n\t<key>RunAtLoad</key>\n\t<true/>\n\t<key>Umask</key>\n\t<integer>63</integer>\n{user_name}</dict>\n</plist>\n"))
 }
 
+pub fn user_definition_path(config_home: Option<&Path>) -> Result<PathBuf, ServiceError> {
+    if cfg!(target_os = "macos") {
+        return Ok(home()?
+            .join("Library/LaunchAgents")
+            .join(format!("{LAUNCHD_LABEL}.plist")));
+    }
+    let configured = config_home
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_owned)
+        .or_else(|| env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
+    let config = match configured {
+        Some(path) => path,
+        None => home()?.join(".config"),
+    };
+    if !config.is_absolute() {
+        return Err(ServiceError::Usage(
+            "XDG_CONFIG_HOME must be absolute for the user service",
+        ));
+    }
+    Ok(config.join("systemd/user").join(UNIT_NAME))
+}
+
 pub fn plan_install(
     store: Option<&Path>,
     scope: Scope,
@@ -501,13 +523,13 @@ fn plan_install_with_web_settings(
         None
     };
     if cfg!(target_os = "macos") {
-        let destination = if scope == Scope::System {
-            PathBuf::from("/Library/LaunchDaemons")
+        let path = if scope == Scope::System {
+            PathBuf::from("/Library/LaunchDaemons").join(format!("{LAUNCHD_LABEL}.plist"))
         } else {
-            home()?.join("Library/LaunchAgents")
+            user_definition_path(config_home)?
         };
         return Ok(ServicePlan {
-            path: destination.join(format!("{LAUNCHD_LABEL}.plist")),
+            path,
             unit: launchd(&registry, &executable, account, web_settings)?,
         });
     }
@@ -517,26 +539,13 @@ fn plan_install_with_web_settings(
         ));
     }
 
-    let directory = if scope == Scope::System {
-        PathBuf::from("/etc/systemd/system")
+    let path = if scope == Scope::System {
+        PathBuf::from("/etc/systemd/system").join(UNIT_NAME)
     } else {
-        let configured = config_home
-            .filter(|path| !path.as_os_str().is_empty())
-            .map(Path::to_owned)
-            .or_else(|| env::var_os("XDG_CONFIG_HOME").map(PathBuf::from));
-        let config = match configured {
-            Some(path) => path,
-            None => home()?.join(".config"),
-        };
-        if !config.is_absolute() {
-            return Err(ServiceError::Usage(
-                "XDG_CONFIG_HOME must be absolute for service install",
-            ));
-        }
-        config.join("systemd/user")
+        user_definition_path(config_home)?
     };
     Ok(ServicePlan {
-        path: directory.join(UNIT_NAME),
+        path,
         unit: systemd(&registry, &executable, account, web_settings)?,
     })
 }

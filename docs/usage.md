@@ -88,16 +88,17 @@ candidates and proposals. Keep separate tokens for agents and reviewers.
 
 ## Open the Linux desktop app
 
-Install the [Skillstore desktop app](https://github.com/soulsteads/soulsteads-platform/blob/main/docs/desktop-apps.md),
-start the local registry listener, and open the console from the same graphical session.
+Install the [Skillstore desktop app](https://github.com/soulsteads/soulsteads-platform/blob/d7ead067a01c989709186cd30e2e95821c90d36f/docs/desktop-apps.md)
+by choosing `skillstore` in the Platform installer. Start the local registry
+listener and open the console from the same graphical session.
 
 ```sh
 soulsteads-skillstore app
 ```
 
-Use `app --port PORT` for an alternate loopback port. The candidate Rust CLI
-uses the same `app` command. Sign in using your existing registry token in
-the Skillstore console.
+Use `app --port PORT` for an alternate loopback port. Run `skillstore-rust app`
+when using the candidate Rust executable. Both commands use the same separately
+installed desktop app. Sign in using your existing registry token in the console.
 
 ## Background listener
 

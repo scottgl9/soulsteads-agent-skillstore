@@ -12,6 +12,11 @@ use std::{collections::BTreeMap, env, path::Path, process::ExitCode};
 #[path = "../product_app/product_app.rs"]
 mod product_app;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(dead_code)] // The shared module also supplies contracts for other products.
+#[path = "../platform_service/user_service.rs"]
+mod user_service;
+
 const HELP: &str = "Skillstore Rust candidate (local catalog and managed targets)
 Usage: skillstore-rust [--store PATH] [--actor NAME] [--kind human|agent|service] COMMAND
 Local: init, validate, search, inspect, submit, review, withdraw, audit, verify, diff, proposals, proposal-diff
@@ -1242,6 +1247,40 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
         }
         "service" => {
             use skillstore_port::service::{self, Scope};
+            if let Some(action) = args.first().map(String::as_str).filter(|action| {
+                matches!(
+                    *action,
+                    "status" | "start" | "stop" | "restart" | "enable" | "disable" | "uninstall"
+                )
+            }) {
+                let options = Options::parse(&args[1..], &[], &["json", "yes"])?;
+                options.arity(0, 0)?;
+                if action == "uninstall" && options.get("yes").is_none() {
+                    return Err(Failure::usage(
+                        "Run service uninstall --yes to remove the user service definition.",
+                    ));
+                }
+                if action != "uninstall" && options.get("yes").is_some() {
+                    return Err(Failure::usage("--yes is used only with service uninstall."));
+                }
+                let executable = env::current_exe().map_err(Failure::io)?;
+                let definition = service::user_definition_path(None).map_err(Failure::io)?;
+                let json = options.get("json").is_some();
+                let output = user_service::control(
+                    service::UNIT_NAME,
+                    Some(service::LAUNCHD_LABEL),
+                    &definition,
+                    &executable,
+                    action,
+                    json,
+                )
+                .map_err(Failure::io)?;
+                if json {
+                    return serde_json::from_str(&output).map(Some).map_err(Failure::io);
+                }
+                println!("{output}");
+                return Ok(None);
+            }
             let options = Options::parse(
                 args,
                 &["run-as", "listener-config", "web-settings"],

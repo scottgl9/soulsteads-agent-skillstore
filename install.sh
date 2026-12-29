@@ -393,7 +393,8 @@ without cloning or building. Rerun to update a supported standard installation.
 A fresh Linux install offers a background user service in an interactive
 systemd login session. Choose n to run the new private registry in the
 foreground. Headless installs print setup guidance. Upgrades preserve the
-existing registry and service configuration.
+existing registry and service configuration. A bare update refuses to switch
+between the Python and native engines; choose an explicit version deliberately.
 Requires curl and network access. The legacy Python release also requires
 Python 3.11+ and uv. Release downloads require sha256sum or shasum;
 native archives also require tar. Source builds still require shasum for the
@@ -504,6 +505,54 @@ create_private_directory() {
   fi
   check_private_directory "$path"
 }
+# A bare release update follows the stable channel, but must not silently
+# replace an installed Python CLI with Rust (or the reverse). An explicit
+# version remains the operator's deliberate release selection.
+implicit_engine_change() {
+  [[ -z $requested_version ]] || return 1
+  case "$1" in
+    */native/bin/soulsteads-skillstore) [[ $2 == */venv/bin/soulsteads-skillstore ]] ;;
+    */venv/bin/soulsteads-skillstore) [[ $2 == */native/bin/soulsteads-skillstore ]] ;;
+    *) return 1 ;;
+  esac
+}
+engine_change_message='The default release uses a different Skillstore engine. Existing launchers were not changed. Select an explicit --version vX.Y.Z after reviewing release compatibility.'
+
+# Only skip publication when the existing Python environment matches the
+# already verified, freshly staged one. Never execute the old environment to
+# decide whether it is intact; an incomplete package needs the verified new slot.
+python_install_matches() (
+  local previous=$1 selected=$2 old_site new_site site special name new_script
+  local -a sites
+  shopt -s nullglob
+  for site in "$previous/lib" "$selected/lib"; do
+    [[ -d $site && ! -L $site ]] || return 1
+  done
+  sites=("$selected"/lib/python*/site-packages)
+  [[ ${#sites[@]} == 1 ]] || return 1
+  new_site=${sites[0]}
+  old_site="$previous/${new_site#"$selected/"}"
+  for site in "$old_site" "$new_site"; do
+    [[ -d $site && ! -L $site && ! -L ${site%/*} ]] || return 1
+    special=$(find "$site" ! -type f ! -type d -print -quit) || return 1
+    [[ -z $special ]] || return 1
+  done
+  # Bytecode and installer receipt metadata are generated per installation;
+  # all package and dependency source/binary bytes and remaining metadata match.
+  diff -qr -x __pycache__ -x RECORD -x direct_url.json -x uv_cache.json \
+    "$old_site" "$new_site" >/dev/null 2>&1 || return 1
+  [[ -f $previous/pyvenv.cfg && ! -L $previous/pyvenv.cfg ]] &&
+    cmp -s -- "$previous/pyvenv.cfg" "$selected/pyvenv.cfg" || return 1
+  for name in soulsteads-skillstore skillstore; do
+    [[ -f $previous/bin/$name && ! -L $previous/bin/$name && -x $previous/bin/$name ]] || return 1
+    # Preserve all trailing bytes and normalize only the fresh slot path.
+    # Compare the old file as bytes, rather than executing or loading it.
+    new_script=$(cat "$selected/bin/$name" && printf .) || return 1
+    new_script=${new_script//"$selected"/"$previous"}
+    cmp -s -- "$previous/bin/$name" <(printf '%s' "${new_script%.}") || return 1
+  done
+)
+
 publish_upgrade() (
   local product=$1 commands=$2 selected=$3 asset=$4 previous alias_target slot layout path owner mode scratch=
   local primary="$commands/soulsteads-skillstore" alias="$commands/skillstore"
@@ -536,10 +585,15 @@ publish_upgrade() (
       die "Unsafe installed Skillstore permissions: $path"
   done
   [[ -f $previous && -x $previous ]] || die "Invalid installed Skillstore executable: $previous"
+  if implicit_engine_change "$previous" "$selected"; then
+    printf '%s\n' engine-mismatch
+    return
+  fi
   if [[ $layout == "$slot/venv" && $selected == */venv/bin/soulsteads-skillstore &&
         -f $slot/$asset && ! -L $slot/$asset && -x $layout/bin/python &&
         "$layout/bin/python" -ef "${selected%/*}/python" ]] &&
-     cmp -s -- "$slot/$asset" "${selected%/venv/bin/soulsteads-skillstore}/$asset"; then
+     cmp -s -- "$slot/$asset" "${selected%/venv/bin/soulsteads-skillstore}/$asset" &&
+     python_install_matches "$layout" "${selected%/bin/soulsteads-skillstore}"; then
     printf '%s\n' unchanged
     return
   fi
@@ -785,6 +839,14 @@ else
   if [[ $dynamic_native != true ]]; then explicit_release_tag=''; fi
   verify_checksum_manifest "$stage/SHA256SUMS"
   expected=$digest
+  if [[ $upgrade == true && -L $bin/soulsteads-skillstore ]]; then
+    existing=$(readlink -- "$bin/soulsteads-skillstore") || die 'Could not inspect the installed Skillstore launcher.'
+    selected_layout=venv
+    if [[ -n $native_version ]]; then selected_layout=native; fi
+    if implicit_engine_change "$existing" "$work/$selected_layout/bin/soulsteads-skillstore"; then
+      die "$engine_change_message"
+    fi
+  fi
   if [[ -n $native_version ]]; then
     need tar
   else
@@ -934,10 +996,11 @@ else
   if [[ $upgrade == true ]]; then
     action=$(publish_upgrade "$work" "$bin" "$cli" "$asset") ||
       die 'Could not replace the current launcher. The selected release was staged in a private directory.'
-    if [[ $action == unchanged ]]; then
+    if [[ $action == unchanged || $action == engine-mismatch ]]; then
       rm -rf -- "$install_work"
     fi
     case "$action" in
+      engine-mismatch) die "$engine_change_message" ;;
       updated) printf 'Updated Skillstore to v%s.\n' "$version" ;;
       unchanged) printf 'Skillstore v%s is already installed.\n' "$version" ;;
       *) die 'Unexpected Skillstore upgrade result.' ;;

@@ -59,7 +59,8 @@ registry as a background service. Enter `n` to run it in the foreground and
 press Ctrl+C to stop it. The installer shows the local catalog URL and the
 paths to the private token files. Installations without a terminal or user
 manager print setup guidance. Reruns preserve the registry and service
-configuration. For Homebrew and platform packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
+configuration. A default update refuses to switch between Python and the native
+engine; select an explicit release after reviewing compatibility. For Homebrew and platform packages, see the [release guide](release-channels.md). For future native release assets, see [native installation](release-channels.md#installation-from-a-qualified-native-release).
 
 ### Select a version or build from source
 
@@ -71,7 +72,7 @@ bash install.sh --version v0.3.0
 bash install.sh --source
 ```
 
-The first command explicitly selects the historical stable Python package. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling). Neither replaces an existing installation, starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
+The first command explicitly selects the historical stable Python package and can update an existing owned CLI installation. Review release compatibility before deliberately switching engines; this does not migrate registry data. The second verifies one exact official main commit and uses its existing locked native `build.sh` (requires Rust/Cargo, Git and Python 3 for the existing build tooling) without replacing an existing installation. Neither starts a service, creates a registry, nor selects the preview release. For a distinct Python compatibility prefix or the published preview, see the [release guide](release-channels.md).
 
 To try the published native v0.4.0 Linux prerelease on a fresh installation, explicitly select it (requires `jq` while the release is incomplete):
 

@@ -495,14 +495,14 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
                     route.continue_()
                     return
                 held.append((route, route.fetch()))
-                page.evaluate('(count) => { window.fixtureUploadCount = count; }', len(held))
+                page.evaluate('(count) => document.documentElement.setAttribute("data-fixture-upload-count", String(count))', len(held))
 
             page.route('**/v1/{browser/,}rpc', defer_upload)
             metadata.fill(first)
             upload(b'invalid skill archive')
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 1')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '1')
             route, response = held[0]
             assert response.status == 422
             assert response.json()['error'] == 'validation_failed'
@@ -513,7 +513,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
             if layout == 'visual-zoom':
                 session = page.context.new_cdp_session(page)
                 session.send('Emulation.setPageScaleFactor', {'pageScaleFactor': 1.65})
-                page.wait_for_function('() => visualViewport.scale > 1.6')
+                assert page.evaluate('() => visualViewport.scale') > 1.6
             elif layout == 'dynamic-height':
                 page.set_viewport_size({'width': width, 'height': 460})
             route.fulfill(response=response)
@@ -548,7 +548,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
             metadata.fill(first)
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 2')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '2')
             route, response = held[1]
             assert response.status == 422
             upload(bundle('Earlier valid draft'))
@@ -562,7 +562,7 @@ def test_browser_delayed_upload_keeps_new_draft(tmp_path, method, layout, browse
 
             confirm.check()
             submit.press('Enter')
-            page.wait_for_function('() => window.fixtureUploadCount === 3')
+            browser_api.expect(page.locator('html')).to_have_attribute('data-fixture-upload-count', '3')
             route, response = held[2]
             assert response.ok
             assert submitted() == {first}

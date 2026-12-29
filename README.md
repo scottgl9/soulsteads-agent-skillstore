@@ -15,9 +15,18 @@ A skill is a reusable set of instructions, like a release checklist or code-revi
 
 ## Skillstore in action
 
-Browse reviewed skills and see which versions are ready to use. This desktop screenshot shows a demo registry. The browser catalog is included in the stable release.
+In this demo registry, open `demo-skill` and compare a pending release with the latest reviewed version. The comparison shows the change without installing anything.
+
+[![Animated Skillstore demo: open a sample skill and compare pending version 1.1.0 with reviewed version 1.0.0.](assets/skillstore-version-comparison.gif)](assets/skillstore-version-comparison.gif)
+
+<details>
+<summary>Static screenshot</summary>
 
 ![Skillstore’s desktop catalog showing three sample skills and their reviewed versions.](assets/skillstore-catalog.jpg)
+
+</details>
+
+The browser catalog is included in the stable release.
 
 ## What is a skill?
 
@@ -40,7 +49,11 @@ Python 3.11 or newer and `uv`.
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-skillstore/main/install.sh | bash
 ```
 
-[Start a private registry](docs/quickstart.md#start-your-own-registry),
+On a fresh interactive Linux install, press Enter to start the private
+registry as a user service, or enter `n` to run it in the foreground.
+Open the printed URL to connect using the reviewer token file.
+
+If the installer only set up the CLI, [start a private registry](docs/quickstart.md#start-your-own-registry),
 then [add your first skill](docs/quickstart.md#quickstart). You can review
 a skill in your browser before installing it into an agent.
 

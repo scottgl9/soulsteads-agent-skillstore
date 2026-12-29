@@ -86,7 +86,7 @@ def verify_theme_source(pin_bytes, root=ROOT):
     names = ("platform-ui/components.json", "platform-ui/theme.css")
     payloads = {name: source_bytes(directory / name) for name in names}
     check(hashlib.sha256(payloads[names[0]]).hexdigest() ==
-          "be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918")
+          "43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a")
     manifest = json.loads(payloads[names[0]])
     pin = json.loads(pin_bytes)
     theme = payloads[names[1]]

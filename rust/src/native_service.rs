@@ -319,12 +319,12 @@ mod tests {
         );
         assert_eq!(
             format!("{:x}", Sha256::digest(manifest)),
-            "be33a4f83a327b2e0cd2a805401dc8e16ad52b8f02d5cb3bbd4726b92b59d918"
+            "43f24a7bc11b045c7190e79f631cfcae7b6d33412ba76313a85409e7abcc630a"
         );
         let pin: serde_json::Value = serde_json::from_slice(manifest).unwrap();
         assert_eq!(
             pin["source_commit"],
-            "89cc9b9b4be956610146c7e3aaebe875b60cc197"
+            "cf856c40882b6c1ef34a207733b09c1fd5e8143b"
         );
         assert_eq!(pin["components"]["ui-theme"]["file"], "theme.css");
         assert_eq!(pin["components"]["ui-theme"]["bytes"], theme.len());

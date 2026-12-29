@@ -1,5 +1,10 @@
 # Skillstore GitHub release channels
 
+Routine PRs run the preflight. Use the manual package and parity workflows
+for Linux and macOS qualification. Dispatch the release-channel workflow to
+collect the platform archives for the selected channel before staging them
+for publication.
+
 ## Choose a channel
 
 Run the optional `bash install.sh` commands from a checkout of this

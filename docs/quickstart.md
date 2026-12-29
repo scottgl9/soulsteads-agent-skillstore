@@ -43,6 +43,9 @@ To return to the earlier version, stop the native listener, preserve newer state
 
 ## Install the stable release
 
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
 On Linux or macOS, run this as your own user. You will need Bash, `curl`, and `shasum`. The verified published Python v0.3.0 release also needs Python 3.11+, `uv`, and network access to the Python package index. A qualified native stable release uses `tar` and needs no Python or uv.
 
 ```bash

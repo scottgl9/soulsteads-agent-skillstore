@@ -522,7 +522,7 @@ engine_change_message='The default release uses a different Skillstore engine. E
 # already verified, freshly staged one. Never execute the old environment to
 # decide whether it is intact; an incomplete package needs the verified new slot.
 python_install_matches() (
-  local previous=$1 selected=$2 old_site new_site site special name new_script
+  local previous=$1 selected=$2 old_site new_site site special name new_script selected_quoted previous_quoted plain quoted
   local -a sites
   shopt -s nullglob
   for site in "$previous/lib" "$selected/lib"; do
@@ -541,14 +541,61 @@ python_install_matches() (
   # all package and dependency source/binary bytes and remaining metadata match.
   diff -qr -x __pycache__ -x RECORD -x direct_url.json -x uv_cache.json \
     "$old_site" "$new_site" >/dev/null 2>&1 || return 1
+  # Bytecode can be loaded despite intact source. Validate cache bytes using
+  # only the trusted staged interpreter, never import or execute old modules.
+  "$selected/bin/python" -I -S -B - "$old_site" <<'PY' || return 1
+import importlib.util
+import importlib._bootstrap_external as code_cache
+from pathlib import Path
+import re
+import sys
+
+site = Path(sys.argv[1])
+for cached in site.rglob("__pycache__/*"):
+    if not cached.is_file() or not cached.name.endswith(".pyc"):
+        raise SystemExit(1)
+    match = re.fullmatch(r".+\." + re.escape(sys.implementation.cache_tag)
+                         + r"(?:\.opt-([12]))?\.pyc", cached.name)
+    if not match or cached.stat().st_size > 16 * 1024 * 1024:
+        raise SystemExit(1)
+    source = Path(importlib.util.source_from_cache(str(cached)))
+    metadata = source.stat()
+    if not source.is_file() or metadata.st_size > 16 * 1024 * 1024:
+        raise SystemExit(1)
+    raw = cached.read_bytes()
+    if len(raw) < 16 or raw[:4] != importlib.util.MAGIC_NUMBER:
+        raise SystemExit(1)
+    data = source.read_bytes()
+    code = compile(data, str(source), "exec", dont_inherit=True,
+                   optimize=int(match.group(1) or 0))
+    flags = int.from_bytes(raw[4:8], "little")
+    if flags == 0:
+        expected = code_cache._code_to_timestamp_pyc(code, int(metadata.st_mtime), metadata.st_size)
+    elif flags in (1, 3):
+        expected = code_cache._code_to_hash_pyc(code, importlib.util.source_hash(data), flags == 3)
+    else:
+        raise SystemExit(1)
+    if raw != expected:
+        raise SystemExit(1)
+PY
   [[ -f $previous/pyvenv.cfg && ! -L $previous/pyvenv.cfg ]] &&
     cmp -s -- "$previous/pyvenv.cfg" "$selected/pyvenv.cfg" || return 1
+  selected_quoted=${selected//\'/\'\"\'\"\'}
+  previous_quoted=${previous//\'/\'\"\'\"\'}
   for name in soulsteads-skillstore skillstore; do
     [[ -f $previous/bin/$name && ! -L $previous/bin/$name && -x $previous/bin/$name ]] || return 1
     # Preserve all trailing bytes and normalize only the fresh slot path.
     # Compare the old file as bytes, rather than executing or loading it.
     new_script=$(cat "$selected/bin/$name" && printf .) || return 1
-    new_script=${new_script//"$selected"/"$previous"}
+    plain="#!$selected/bin/python"$'\n'
+    quoted='#!/bin/sh'$'\n'"'''exec' '$selected_quoted/bin/python' \"\$0\" \"\$@\""$'\n'
+    if [[ $new_script == "$plain"* ]]; then
+      new_script="#!$previous/bin/python"$'\n'"${new_script#"$plain"}"
+    elif [[ $new_script == "$quoted"* ]]; then
+      new_script='#!/bin/sh'$'\n'"'''exec' '$previous_quoted/bin/python' \"\$0\" \"\$@\""$'\n'"${new_script#"$quoted"}"
+    else
+      return 1
+    fi
     cmp -s -- "$previous/bin/$name" <(printf '%s' "${new_script%.}") || return 1
   done
 )

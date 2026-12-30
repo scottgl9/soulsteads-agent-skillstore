@@ -385,6 +385,50 @@ fi
         self.assertFalse((marker.parent / "registry").exists())
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_python_damaged_cache(self):
+        self.check_python_cache_repair()
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_python_quoted_home_and_damaged_cache(self):
+        self.home = self.root / "owner's home"
+        self.home.mkdir(mode=0o700)
+        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"))
+        self.check_python_cache_repair()
+
+    def check_python_cache_repair(self):
+        self.real_python_tools()
+        self.prepare_python()
+        initial = self.run_install()
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        cli = self.home / ".soulsteads/bin/soulsteads-skillstore"
+        alias = cli.with_name("skillstore")
+        current = cli.readlink()
+        site, = current.parents[2].glob("venv/lib/python*/site-packages")
+        for old in (site / "skillstore/__pycache__").glob("*.pyc"):
+            old.unlink()
+        warm_env = dict(self.env)
+        warm_env.pop("PYTHONDONTWRITEBYTECODE", None)
+        warm_env.pop("PYTHONPYCACHEPREFIX", None)
+        for launcher in (cli, alias):
+            self.assertEqual(subprocess.run([launcher, "--help"], env=warm_env, capture_output=True).returncode, 0)
+        cache, = (site / "skillstore/__pycache__").glob("cli.*.pyc")
+        self.assertGreater(cache.stat().st_size, 20)
+        previous_cache = cache.read_bytes()
+        repeated = self.run_install()
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertIn(b"already installed", repeated.stdout)
+        self.assertEqual(cli.readlink(), current)
+        self.assertEqual(cache.read_bytes(), previous_cache)
+        cache.write_bytes(previous_cache[:20])
+        self.assertNotEqual(subprocess.run([cli, "--help"], env=self.env, capture_output=True).returncode, 0)
+        repaired = self.run_install()
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertIn(b"Updated Skillstore", repaired.stdout)
+        self.assertNotEqual(cli.readlink(), current)
+        for launcher in (cli, alias):
+            self.assertEqual(subprocess.run([launcher, "--help"], env=self.env, capture_output=True).returncode, 0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
     def test_native_stable_platform_resolution_and_repeat(self):
         for os_name, arch, target in (
             ("Linux", "x86_64", "linux-amd64"), ("Linux", "aarch64", "linux-arm64"),

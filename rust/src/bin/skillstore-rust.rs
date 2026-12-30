@@ -30,7 +30,7 @@ Registry access: serve, token, revoke, mcp, serve-mcp, tracked.
   tracked agents [--after-owner ID], groups, group-delete ID --expected-generation GENERATION.
   tracked sync-status [--owner ID], group-status ID --expected-generation GENERATION.
   tracked group-save ID --publisher ID --agents ID,ID --skills NAME,NAME [--expected-generation GENERATION].
-  Optional loopback settings: serve --web-settings FILE [--private-read].
+  Optional loopback settings: serve --web-settings FILE [--private-read] [--no-web-ui].
 Operations: app, service, migrate-state, git-sources, submit-git, git-status, backup-hermes, restore-hermes, tracking.
 Hermes backup: backup-hermes --profile-root PATH (--output FILE | --if-changed-to DIRECTORY).
 Initial private Hermes backup: tracked bootstrap-hermes (reads a scoped connector request from stdin).
@@ -947,8 +947,11 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                 })
         }
         "serve" => {
-            let options =
-                Options::parse(args, &["host", "port", "web-settings"], &["private-read"])?;
+            let options = Options::parse(
+                args,
+                &["host", "port", "web-settings"],
+                &["private-read", "no-web-ui"],
+            )?;
             options.arity(0, 0)?;
             let port = if let Some(settings) = options.get("web-settings") {
                 if options.get("host").is_some() || options.get("port").is_some() {
@@ -973,10 +976,24 @@ fn native_special(global: &Global, cmd: &str, args: &[String]) -> Result<Option<
                     "non-loopback Skillstore HTTP requires --private-read",
                 ));
             }
-            native_service::serve(
+            let web_ui = if options.get("no-web-ui").is_some() {
+                false
+            } else {
+                match std::env::var("SOULSTEADS_WEB_UI").as_deref() {
+                    Ok("true" | "1") | Err(std::env::VarError::NotPresent) => true,
+                    Ok("false" | "0") => false,
+                    _ => {
+                        return Err(Failure::usage(
+                            "SOULSTEADS_WEB_UI must be true, false, 1, or 0",
+                        ))
+                    }
+                }
+            };
+            native_service::serve_with_web_ui(
                 global.store()?,
                 (host, port).into(),
                 options.get("private-read").is_some(),
+                web_ui,
             )
             .map_err(Failure::io)?;
             Ok(None)

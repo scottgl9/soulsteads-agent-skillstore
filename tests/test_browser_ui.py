@@ -331,3 +331,71 @@ def test_webkit_session_cookie_is_bound_to_direct_loopback(tmp_path):
         finally:
             server.shutdown()
             worker.join()
+
+def test_api_only_disables_browser_surfaces_without_changing_registry_authority(tmp_path):
+    store = LocalStore.init(tmp_path / 'registry', ['reviewer'])
+    token = registry.add_token(store.root, 'reviewer')
+    with registry.make_server(store.root, require_token_for_read=True, quiet=True, web_ui=False) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        conn = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=3)
+        try:
+            for path in web.ASSETS:
+                conn.request('GET', path)
+                response = conn.getresponse()
+                assert response.status == 404, path
+                response.read()
+            for action in ('session', 'logout', 'rpc'):
+                conn.request('POST', '/v1/browser/' + action, '{}', {'Authorization': f'Bearer {token}'})
+                response = conn.getresponse()
+                assert response.status == 404, action
+                assert response.getheader('Set-Cookie') is None
+                response.read()
+            conn.request('GET', '/v1/health')
+            response = conn.getresponse()
+            assert response.status == 200
+            response.read()
+            for headers, expected in [
+                ({}, 403),
+                ({'Authorization': 'Bearer invalid-fixture-token'}, 403),
+                ({'Authorization': f'Bearer {token}'}, 200),
+            ]:
+                conn.request('POST', '/v1/rpc', json.dumps({'method': 'tracked_access'}), headers)
+                response = conn.getresponse()
+                assert response.status == expected
+                body = json.loads(response.read())
+                if expected == 200:
+                    assert body['result']['review'] is True
+        finally:
+            conn.close()
+            server.shutdown()
+            worker.join()
+
+
+@pytest.mark.parametrize('env, flag, expected', [
+    (None, False, True), ('true', False, True), ('1', False, True),
+    ('false', False, False), ('0', False, False), ('true', True, False),
+    ('invalid', True, False), ('invalid', False, None),
+])
+def test_api_only_cli_flag_and_environment(tmp_path, monkeypatch, env, flag, expected):
+    from skillstore import cli
+    from skillstore.errors import UsageError
+
+    root = LocalStore.init(tmp_path / 'registry', []).root
+    if env is None:
+        monkeypatch.delenv('SOULSTEADS_WEB_UI', raising=False)
+    else:
+        monkeypatch.setenv('SOULSTEADS_WEB_UI', env)
+    calls = []
+    monkeypatch.setattr(registry, 'serve', lambda *args, **kwargs: calls.append((args, kwargs)))
+    arguments = cli.parser().parse_args([
+        '--store', str(root), 'serve', '--port', '0', '--private-read',
+        *(['--no-web-ui'] if flag else []),
+    ])
+    if expected is None:
+        with pytest.raises(UsageError, match='SOULSTEADS_WEB_UI'):
+            cli.execute(arguments)
+        assert calls == []
+    else:
+        cli.execute(arguments)
+        assert calls == [((str(root), '127.0.0.1', 0, True), {'web_ui': expected})]

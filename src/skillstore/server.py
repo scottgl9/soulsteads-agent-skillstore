@@ -197,6 +197,7 @@ class Handler(BaseHTTPRequestHandler):
     store: LocalStore
     library_lock: Lock
     require_token_for_read = False
+    web_ui = True
     quiet = False
 
     def log_message(self, fmt, *args):  # noqa: D401 - stdlib signature
@@ -320,7 +321,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         from . import web
 
-        if asset := web.ASSETS.get(self.path):
+        if self.web_ui and (asset := web.ASSETS.get(self.path)):
             filename, content_type = asset
             body = web.asset_bytes(filename)
             self.send_response(200)
@@ -341,7 +342,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         try:
-            if self.path in (BROWSER_PATH + 'session', BROWSER_PATH + 'logout', BROWSER_PATH + 'rpc'):
+            if self.web_ui and self.path in (BROWSER_PATH + 'session', BROWSER_PATH + 'logout', BROWSER_PATH + 'rpc'):
                 self._browser_request(self.path.removeprefix(BROWSER_PATH))
                 return
             if self.path != "/v1/rpc":
@@ -389,14 +390,14 @@ class RegistryHTTPServer(ThreadingHTTPServer):
     request_queue_size = 64
 
 
-def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False):
+def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False, web_ui: bool = True):
     handler = type("BoundHandler", (Handler,), {"store": LocalStore(store_root), "require_token_for_read": require_token_for_read, "quiet": quiet,
-                                               "browser_sessions": {}, "browser_lock": Lock(), "library_lock": Lock()})
+                                               "browser_sessions": {}, "browser_lock": Lock(), "library_lock": Lock(), "web_ui": web_ui})
     return RegistryHTTPServer((host, port), handler)
 
 
-def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False) -> None:
-    httpd = make_server(store_root, host, port, require_token_for_read)
+def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False, web_ui: bool = True) -> None:
+    httpd = make_server(store_root, host, port, require_token_for_read, web_ui=web_ui)
     sys.stderr.write(f"skillstore serving {Path(store_root).resolve()} on http://{host}:{httpd.server_address[1]}\n")
     try:
         httpd.serve_forever()

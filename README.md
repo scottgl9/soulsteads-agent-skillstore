@@ -73,6 +73,7 @@ a skill in your browser before installing it into an agent.
 
 - [Set up a shared registry](docs/usage.md#shared-registries)
 - [Browse skills in a browser](docs/usage.md#browse-the-registry-in-a-browser)
+- [Run a registry container or use API-only mode](docs/containers.md#api-only-mode)
 - [Back up skills privately](docs/usage.md#tracking-only-mode)
 - [Manage agent backups and updates](docs/automatic-skill-sync.md)
 - [Connect a harness](docs/quickstart.md#use-with-a-harness)

@@ -74,6 +74,21 @@ guide](usage.md#shared-registries). Keep reviewer and agent credentials
 separate. Filesystem access to the registry is trusted operator access; do not
 share the volume with agent clients.
 
+### API-only mode
+
+The browser interface is enabled by default. In builds containing this option,
+to run only the registry API,
+append `--no-web-ui` to the `serve` arguments or add
+`-e SOULSTEADS_WEB_UI=false` to the container options. Both the Python and native
+Rust registry servers accept `true` / `1` or `false` / `0`; an invalid value is
+rejected, and the explicit disable flag takes precedence.
+
+API-only mode disables browser pages, assets and session endpoints. Health
+and authenticated registry RPC remain available with the same access policy;
+keep `--private-read` for the private listener above. Restart using the same
+volume to change modes. This option does not change a separately configured
+MCP listener or grant authority to any client.
+
 ## MCP and working with local files
 
 For a harness on another host, prefer its own local Skillstore installation for
@@ -107,7 +122,8 @@ To stop and remove just the container (the named volume remains):
 Then build the desired source revision and rerun the start command with the same
 volume. Reuse a stable image tag or digest and the same deployment settings when
 supervising it with your container engine or service manager. First test on a
-fresh disposable volume. Run the offline image smoke locally with:
+fresh disposable volume. Run the image smoke locally with host Python 3. The service checks use a
+disposable volume and an engine-assigned loopback host port:
 
 ```sh
 sh scripts/smoke-container.sh "$engine" "$image"

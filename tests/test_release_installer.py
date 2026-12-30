@@ -1,4 +1,5 @@
 """Controlled platform and root installer boundary checks without release network access."""
+import base64
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 
 INSTALLER = Path(__file__).parents[1] / "install.sh"
 BUNDLE = "soulsteads-agent-skillstore-rust-0.2.0-beta.1-linux-amd64"
@@ -264,6 +266,167 @@ fi
             env=dict(self.env, FIXTURE_OS=os_name, FIXTURE_ARCH=arch, FIXTURE_TAG=self.tag),
             capture_output=True, check=False,
         )
+
+    def prepare_python(self, version="0.3.0"):
+        """A local, dependency-free wheel exercising real uv and installer logic."""
+        self.tag = "v" + version
+        asset = f"soulsteads_agent_skillstore-{version}-py3-none-any.whl"
+        dist = f"soulsteads_agent_skillstore-{version}.dist-info"
+        files = {
+            "skillstore/__init__.py": b"",
+            "skillstore/cli.py": b"def main():\n    print('Skillstore test fixture')\n",
+            f"{dist}/METADATA": (
+                f"Metadata-Version: 2.1\nName: soulsteads-agent-skillstore\nVersion: {version}\n"
+            ).encode(),
+            f"{dist}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            f"{dist}/entry_points.txt": b"[console_scripts]\nsoulsteads-skillstore = skillstore.cli:main\nskillstore = skillstore.cli:main\n",
+        }
+        record = "".join(f"{name},sha256={base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip('=')},{len(data)}\n"
+                         for name, data in files.items())
+        files[f"{dist}/RECORD"] = (record + f"{dist}/RECORD,,\n").encode()
+        with zipfile.ZipFile(self.root / asset, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        digest = hashlib.sha256((self.root / asset).read_bytes()).hexdigest()
+        names = [asset, f"soulsteads_agent_skillstore-{version}.tar.gz"]
+        if version == "0.3.0":
+            names += [f"soulsteads-agent-skillstore-{version}-{target}.tar.gz" for target in self.targets]
+            names += [f"soulsteads-agent-skillstore_{version}_all.deb", "soulsteads-agent-skillstore.rb"]
+        (self.root / "SHA256SUMS").write_text("".join(
+            f"{digest if name == asset else '0' * 64}  {name}\n" for name in names))
+        return asset
+
+    def real_python_tools(self):
+        uv = shutil.which("uv")
+        if not uv:
+            self.skipTest("requires uv for local wheel installation")
+        for name, executable in (("python3", sys.executable), ("uv", uv)):
+            (self.shims / name).unlink()
+            (self.shims / name).symlink_to(executable)
+        self.env["UV_OFFLINE"] = "1"
+        # A service prompt is unrelated to these bare CLI-only installer checks.
+        InstallerTests.script(self.shims / "systemctl", 'exit 1')
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_bare_release_does_not_switch_from_native_to_python(self):
+        self.prepare("linux-amd64")
+        installed = self.run_install(args=("--version", self.tag))
+        self.assertEqual(installed.returncode, 0, installed.stderr)
+        product = self.home / ".soulsteads/skillstore"
+        cli = self.home / ".soulsteads/bin/soulsteads-skillstore"
+        alias = cli.with_name("skillstore")
+        marker = product / "ordinary-data"
+        marker.write_text("preserve")
+        previous = (cli.readlink(), alias.readlink())
+        self.prepare_python()
+        self.real_python_tools()
+        downloads = self.root / "downloads"
+        downloads.write_text("")
+        refused = self.run_install()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"different Skillstore engine", refused.stderr)
+        self.assertEqual((cli.readlink(), alias.readlink()), previous)
+        self.assertEqual(marker.read_text(), "preserve")
+        self.assertFalse(list(product.glob("release.*")))
+        self.assertFalse((self.root / "unexpected-python").exists())
+        self.assertNotIn(".whl", downloads.read_text())
+        explicit = self.run_install(args=("--version", self.tag))
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertNotEqual(cli.readlink(), previous[0])
+        self.assertEqual(marker.read_text(), "preserve")
+        self.assertEqual(subprocess.run([cli, "--help"], env=self.env, capture_output=True).returncode, 0)
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_python_upgrade_repeat_and_damaged_package_repair(self):
+        self.real_python_tools()
+        self.prepare_python("0.2.0")
+        initial = self.run_install(args=("--version", self.tag))
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        cli = self.home / ".soulsteads/bin/soulsteads-skillstore"
+        alias = cli.with_name("skillstore")
+        old = cli.readlink()
+        marker = self.home / ".soulsteads/skillstore/ordinary-data"
+        marker.write_text("preserve")
+        self.prepare_python()
+        upgraded = self.run_install()
+        self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+        self.assertIn(b"Updated Skillstore to v0.3.0", upgraded.stdout)
+        current = cli.readlink()
+        self.assertNotEqual(current, old)
+        repeated = self.run_install()
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertIn(b"already installed", repeated.stdout)
+        self.assertEqual(cli.readlink(), current)
+        slot = current.parents[2]
+        module, = slot.glob("venv/lib/python*/site-packages/skillstore/cli.py")
+        wheel, = slot.glob("*.whl")
+        saved_wheel = wheel.read_bytes()
+        module.unlink()
+        self.assertNotEqual(subprocess.run([cli, "--help"], env=self.env, capture_output=True).returncode, 0)
+        repaired = self.run_install()
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertIn(b"Updated Skillstore to v0.3.0", repaired.stdout)
+        self.assertNotEqual(cli.readlink(), current)
+        self.assertEqual(wheel.read_bytes(), saved_wheel)
+        self.assertEqual(marker.read_text(), "preserve")
+        for launcher in (cli, alias):
+            self.assertEqual(subprocess.run([launcher, "--help"], env=self.env, capture_output=True).returncode, 0)
+        new_target = cli.readlink()
+        self.prepare("linux-amd64")
+        self.tag = "v0.4.0"
+        refused = self.run_install()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn(b"different Skillstore engine", refused.stderr)
+        self.assertEqual(cli.readlink(), new_target)
+        explicit = self.run_install(args=("--version", self.tag))
+        self.assertEqual(explicit.returncode, 0, explicit.stderr)
+        self.assertNotEqual(cli.readlink(), new_target)
+        self.assertEqual(marker.read_text(), "preserve")
+        self.assertFalse((marker.parent / "registry").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_python_damaged_cache(self):
+        self.check_python_cache_repair()
+
+    @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
+    def test_python_quoted_home_and_damaged_cache(self):
+        self.home = self.root / "owner's home"
+        self.home.mkdir(mode=0o700)
+        self.env.update(HOME=str(self.home), XDG_CONFIG_HOME=str(self.home / ".config"))
+        self.check_python_cache_repair()
+
+    def check_python_cache_repair(self):
+        self.real_python_tools()
+        self.prepare_python()
+        initial = self.run_install()
+        self.assertEqual(initial.returncode, 0, initial.stderr)
+        cli = self.home / ".soulsteads/bin/soulsteads-skillstore"
+        alias = cli.with_name("skillstore")
+        current = cli.readlink()
+        site, = current.parents[2].glob("venv/lib/python*/site-packages")
+        for old in (site / "skillstore/__pycache__").glob("*.pyc"):
+            old.unlink()
+        warm_env = dict(self.env)
+        warm_env.pop("PYTHONDONTWRITEBYTECODE", None)
+        warm_env.pop("PYTHONPYCACHEPREFIX", None)
+        for launcher in (cli, alias):
+            self.assertEqual(subprocess.run([launcher, "--help"], env=warm_env, capture_output=True).returncode, 0)
+        cache, = (site / "skillstore/__pycache__").glob("cli.*.pyc")
+        self.assertGreater(cache.stat().st_size, 20)
+        previous_cache = cache.read_bytes()
+        repeated = self.run_install()
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        self.assertIn(b"already installed", repeated.stdout)
+        self.assertEqual(cli.readlink(), current)
+        self.assertEqual(cache.read_bytes(), previous_cache)
+        cache.write_bytes(previous_cache[:20])
+        self.assertNotEqual(subprocess.run([cli, "--help"], env=self.env, capture_output=True).returncode, 0)
+        repaired = self.run_install()
+        self.assertEqual(repaired.returncode, 0, repaired.stderr)
+        self.assertIn(b"Updated Skillstore", repaired.stdout)
+        self.assertNotEqual(cli.readlink(), current)
+        for launcher in (cli, alias):
+            self.assertEqual(subprocess.run([launcher, "--help"], env=self.env, capture_output=True).returncode, 0)
 
     @unittest.skipIf(os.geteuid() == 0, "root installer correctly refuses sudo")
     def test_native_stable_platform_resolution_and_repeat(self):

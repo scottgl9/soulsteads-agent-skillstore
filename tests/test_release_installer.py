@@ -303,6 +303,9 @@ fi
         for name, executable in (("python3", sys.executable), ("uv", uv)):
             (self.shims / name).unlink()
             (self.shims / name).symlink_to(executable)
+        # Validate the isolated wheel. The source tree on validate.sh's
+        # PYTHONPATH would shadow the installed package and its dependencies.
+        self.env.pop("PYTHONPATH", None)
         self.env["UV_OFFLINE"] = "1"
         # A service prompt is unrelated to these bare CLI-only installer checks.
         InstallerTests.script(self.shims / "systemctl", 'exit 1')

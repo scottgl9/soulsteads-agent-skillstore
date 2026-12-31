@@ -121,7 +121,6 @@ jobs:
           if-no-files-found: error
 
   collect:
-    if: github.event_name != 'push'
     needs: package
     runs-on: ubuntu-24.04
     strategy:
@@ -140,18 +139,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ inputs.tag }}
           RELEASE_CHANNEL: ${{ matrix.channel }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            RELEASE_TAG=$(python3 - "$RELEASE_CHANNEL" <<'PYTHON'
-          import sys, tomllib
-          stable = sys.argv[1] == "stable"
-          with open("pyproject.toml" if stable else "rust/Cargo.toml", "rb") as stream:
-              metadata = tomllib.load(stream)
-          print(("rust-v" if sys.argv[1] == "rust" else "v") + metadata["project" if stable else "package"]["version"])
-          PYTHON
-            )
-          fi
-          python3 scripts/collect-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" matrix release-assets
+        run: python3 scripts/collect-release.py "$RELEASE_CHANNEL" "$RELEASE_TAG" matrix release-assets
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: verified-release-assets-${{ matrix.channel }}
@@ -159,7 +147,6 @@ jobs:
           if-no-files-found: error
 
   brew-smoke:
-    if: github.event_name != 'push'
     needs: collect
     timeout-minutes: 90
     strategy:

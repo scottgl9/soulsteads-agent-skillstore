@@ -36,7 +36,7 @@ jobs:
 
       - name: Verify the streamed stable installer and authenticated loopback API
         env:
-          QUICKSTART_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          QUICKSTART_REPO: ${{ github.repository }}
           QUICKSTART_REF: ${{ github.sha }}
         run: |
           set -euo pipefail

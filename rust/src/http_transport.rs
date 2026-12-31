@@ -53,6 +53,12 @@ pub(crate) struct BrowserSession {
 }
 
 pub(crate) enum BrowserRequest {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Managed {
+        account: String,
+        method: String,
+        params: Map<String, Value>,
+    },
     Connect {
         authorization: String,
     },
@@ -80,12 +86,23 @@ pub struct StaticAsset {
     pub csp: &'static str,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "managed_browser.rs"]
+mod managed_browser;
+
+#[derive(Clone, Default)]
+struct Browser {
+    handler: Option<Arc<BrowserHandler>>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    manager: Option<Arc<managed_browser::Dashboard>>,
+}
+
 pub struct HttpServer {
     loopback_only: bool,
     listener: TcpListener,
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
-    browser: Option<Arc<BrowserHandler>>,
+    browser: Browser,
 }
 
 impl HttpServer {
@@ -109,7 +126,7 @@ impl HttpServer {
                 json!({"ok":true,"service":"skillstore","version":version,"store_id":store_id}),
             ),
             assets: None,
-            browser: None,
+            browser: Browser::default(),
         })
     }
 
@@ -126,8 +143,14 @@ impl HttpServer {
         mut self,
         handler: impl Fn(BrowserRequest) -> Result<BrowserReply, RpcError> + Send + Sync + 'static,
     ) -> Self {
-        self.browser = Some(Arc::new(handler));
+        self.browser.handler = Some(Arc::new(handler));
         self
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn manager(&mut self, root: &std::path::Path) -> io::Result<bool> {
+        self.browser.manager = managed_browser::Dashboard::load(root)?.map(Arc::new);
+        Ok(self.browser.manager.is_some())
     }
 
     pub async fn serve<H>(self, handler: H) -> io::Result<()>
@@ -275,7 +298,7 @@ async fn respond<H>(
     handler: Arc<H>,
     health: Arc<Value>,
     assets: Option<fn(&str) -> Option<StaticAsset>>,
-    browser: Option<Arc<BrowserHandler>>,
+    browser: Browser,
     local_browser: Option<SocketAddr>,
     dispatch_slots: Arc<Semaphore>,
 ) -> Result<Reply, Infallible>
@@ -286,6 +309,25 @@ where
         .uri()
         .path_and_query()
         .map_or("", |value| value.as_str());
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(manager) = browser.manager {
+        if path == "/v1/rpc" {
+            let headers = request.headers();
+            if headers.contains_key("origin")
+                || headers.contains_key(COOKIE)
+                || headers.contains_key("sec-fetch-site")
+            {
+                return Ok(browser_forbidden("use the managed dashboard"));
+            }
+        } else if path != "/v1/health" {
+            let Some(handler) = browser.handler else {
+                return Ok(browser_forbidden("dashboard disabled"));
+            };
+            return Ok(manager
+                .respond(request, assets, handler, dispatch_slots)
+                .await);
+        }
+    }
     if request.method() == Method::GET {
         if let Some(asset) = assets.and_then(|lookup| lookup(path)) {
             return Ok(asset_reply(asset));
@@ -306,7 +348,7 @@ where
             "unsupported HTTP method",
         ));
     }
-    if let Some(browser) = browser {
+    if let Some(browser) = browser.handler {
         if request.uri().authority().is_none() {
             if let Some(action) = BrowserAction::from_path(path) {
                 return Ok(respond_browser(

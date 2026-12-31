@@ -356,6 +356,7 @@ $('disconnect').addEventListener('click', async () => {
     try {
       const response = await browserRequest('logout', selector);
       if (!response.ok) throw new Error('Logout was not confirmed.');
+      if (document.documentElement.dataset.manager) location.replace('/');
     } catch {
       $('status').textContent = 'Disconnected in this tab. The registry could not confirm the session ended.';
     } finally {
@@ -380,6 +381,17 @@ $('detail').addEventListener('close', () => {
 });
 window.addEventListener('pagehide', reset);
 function restoreBrowserSession() {
+  const manager = document.documentElement.dataset.manager;
+  if (manager) {
+    $('connect').hidden = true;
+    const help = document.querySelector('.welcome-help');
+    const link = document.createElement('a');
+    link.href = '/auth/manager/start';
+    link.textContent = 'Sign in with Agent Manager';
+    help.replaceChildren(link);
+    void connect({selector: manager});
+    return;
+  }
   const selector = savedSelector();
   if (selector && /^[A-Za-z0-9_-]{32}$/.test(selector)) void connect({selector});
 }

@@ -65,6 +65,24 @@ impl BrowserSessions {
         request: BrowserRequest,
     ) -> Result<BrowserReply, RpcError> {
         match request {
+            BrowserRequest::Managed {
+                account,
+                method,
+                params,
+            } => {
+                let actor = crate::access_tokens::managed_actor(root, &account)
+                    .map_err(|_| session_ended())?;
+                crate::rpc_dispatch::native_http_dispatch(
+                    root,
+                    location,
+                    version,
+                    Some(actor),
+                    &method,
+                    &params,
+                )
+                .map(BrowserReply::Rpc)
+                .map_err(Into::into)
+            }
             BrowserRequest::Connect { authorization } => {
                 let bearer_digest = BearerDigest::from_header(&authorization)
                     .and_then(|digest| digest.lookup(root).map(|_| digest))
@@ -221,7 +239,9 @@ pub fn serve_with_web_ui(
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let server = HttpServer::bind(address, store_id, version.to_owned(), private_read).await?;
+        let mut server =
+            HttpServer::bind(address, store_id, version.to_owned(), private_read).await?;
+        let managed = server.manager(&root)?;
         let server = if web_ui {
             let browser_root = root.clone();
             let browser_location = location.clone();
@@ -239,6 +259,25 @@ pub fn serve_with_web_ui(
         );
         server
             .serve(move |request| {
+                if managed {
+                    let actor =
+                        crate::access_tokens::authenticate(&root, request.authorization.as_deref())
+                            .ok()
+                            .flatten()
+                            .filter(|actor| actor.kind != "human")
+                            .ok_or_else(|| {
+                                http_error(403, "permission_denied", "machine credential required")
+                            })?;
+                    return crate::rpc_dispatch::native_http_dispatch(
+                        &root,
+                        &location,
+                        version,
+                        Some(actor),
+                        &request.method,
+                        &request.params,
+                    )
+                    .map_err(Into::into);
+                }
                 crate::rpc_dispatch::native_http(&root, &location, version, private_read, request)
                     .map_err(Into::into)
             })

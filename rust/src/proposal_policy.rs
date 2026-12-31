@@ -9,6 +9,7 @@ use crate::{
     diff::diff_trees,
     package::{self, Tree},
     recorded_version::RecordedVersion,
+    review_policy::python_repr,
     validation::{self, Report},
     version::{Version, VersionError},
 };
@@ -320,32 +321,6 @@ pub fn proposal_diff(
     Ok(result)
 }
 
-fn quoted(value: &str) -> String {
-    let quote = if value.contains('\'') && !value.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut output = String::new();
-    output.push(quote);
-    for ch in value.chars() {
-        match ch {
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            ch if ch == quote => {
-                output.push('\\');
-                output.push(ch);
-            }
-            ch if ch.is_ascii_control() => output.push_str(&format!("\\x{:02x}", u32::from(ch))),
-            ch => output.push(ch),
-        }
-    }
-    output.push(quote);
-    output
-}
-
 fn reviewer<'a>(req: &DecisionRequest<'a>, proposal: &Value) -> Result<&'a str, ProposalError> {
     let who = key(req.actor, "actor", "invalid declared reviewer")?;
     let reviewers = req.policy["reviewers"]
@@ -358,7 +333,7 @@ fn reviewer<'a>(req: &DecisionRequest<'a>, proposal: &Value) -> Result<&'a str, 
     {
         return Err(ProposalError::Permission(format!(
             "{} is not a reviewer for this store; deciding proposal {} needs an authorised reviewer",
-            quoted(who), req.id,
+            python_repr(who), req.id,
         )));
     }
     let kind = nullable_string(req.actor, "kind")?;
@@ -372,7 +347,7 @@ fn reviewer<'a>(req: &DecisionRequest<'a>, proposal: &Value) -> Result<&'a str, 
     if submitter.as_str() == Some(who) && !bool_field(req.policy, "allow_self_review")? {
         return Err(ProposalError::Permission(format!(
             "{} submitted this content and cannot also review it",
-            quoted(who),
+            python_repr(who),
         )));
     }
     Ok(who)

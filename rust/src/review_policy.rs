@@ -84,7 +84,7 @@ fn is_reviewer(policy: &Value, who: &str) -> Result<bool, ReviewError> {
         .any(|reviewer| reviewer.as_str() == Some(who)))
 }
 
-fn python_repr(value: &str) -> String {
+pub(crate) fn python_repr(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {
         '"'
     } else {

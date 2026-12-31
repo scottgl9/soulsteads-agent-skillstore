@@ -1,4 +1,3 @@
-import contextlib
 import errno
 import io
 import json

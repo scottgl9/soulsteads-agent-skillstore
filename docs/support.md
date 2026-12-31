@@ -131,7 +131,8 @@ for the scope and evidence.
 
 ## Source-only CI and Agent Home lifecycle qualification
 
-`.github/workflows/source-qualification.yml` runs on pull requests and pushes. It
+Dispatch [source qualification](../.github/workflows/source-qualification.yml)
+manually for the revision under review. It
 checks out the event's immutable commit with read-only repository permission and
 without persisted checkout credentials, runs the focused package tests, then calls
 `scripts/release_gate.py` in a private runner-temporary directory on Linux. It

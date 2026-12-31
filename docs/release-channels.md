@@ -77,8 +77,8 @@ part of these workflows.
 
 ## Prepare the first native stable release
 
-The `native` workflow channel is for a future stable release. The dynamic root `install.sh` currently resolves the published Python v0.3.0 release. Explicit `--version v0.3.0` or `--channel python --prefix PATH` preserves that compatibility package after a native stable release. The native generated installer remains separately pinned to its own release. The published preview
-keeps its separate executable. For a native build now, use the
+The `native` workflow channel is for a future stable release. The dynamic root `install.sh` currently resolves the published Python v0.3.0 release. Explicit `--version v0.3.0` or `--channel python --prefix PATH` preserves that compatibility package after a native stable release. The native generated installer remains separately pinned to its own release. The Rust preview keeps its separate executable. For native testing, see the
+[Linux v0.4.0 prerelease](quickstart.md#install-the-stable-release) or the
 [source instructions](quickstart.md#install-from-source).
 
 Build a local archive and, on Linux, the Debian package with the current
@@ -90,12 +90,13 @@ scripts/package-release.sh native "$out"
 scripts/smoke-release.sh native "$out"
 ```
 
-CI runs the same builds on Linux AMD64 and ARM64, Intel macOS and Apple
+The manual [release-channel workflow](../.github/workflows/release-channels.yml)
+runs the same builds on Linux AMD64 and ARM64, Intel macOS and Apple
 silicon. The native collection contains four archives, two architecture-specific
 Debian packages, `soulsteads-agent-skillstore.rb`, `install.sh`, `install-prefix.sh`
 and a single `SHA256SUMS` covering all nine files. Both generated installer
 asset names contain the same root script and pin all four archive digests.
-They reject a mismatch before extracting or running the executable. PR builds may rehearse these steps with a beta version.
+They reject a mismatch before extracting or running the executable.
 The native draft workflow requires an exact final `vX.Y.Z` tag matching
 Cargo and newer than v0.3.0.
 

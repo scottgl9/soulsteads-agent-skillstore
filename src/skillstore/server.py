@@ -20,7 +20,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 
-from . import __version__
+from . import __version__, managed
 from .errors import (
     Conflict,
     IntegrityError,
@@ -199,8 +199,11 @@ class Handler(BaseHTTPRequestHandler):
     require_token_for_read = False
     web_ui = True
     quiet = False
+    manager = None
 
     def log_message(self, fmt, *args):  # noqa: D401 - stdlib signature
+        if self.manager and self.path.partition('?')[0] == managed.CALLBACK:
+            return  # Callback query strings contain one-use codes.
         if not self.quiet:
             sys.stderr.write("%s %s\n" % (now(), fmt % args))
 
@@ -269,11 +272,32 @@ class Handler(BaseHTTPRequestHandler):
         return (f'{prefix}{selector}={value}; Path={BROWSER_PATH}; '
                 f'{secure}HttpOnly; SameSite=Strict; Max-Age={max_age}')
 
+    def managed_actor(self, account: str) -> dict:
+        grants = [item for item in load_tokens(self.store.root).values()
+                  if item['kind'] == 'human' and item['actor'] == account]
+        if len(grants) != 1:
+            raise managed.Failure(403)
+        return {'actor': account, 'kind': 'human', 'authenticated': True,
+                'tracked_operator': grants[0].get('tracked_operator') is True}
+
     def _browser_request(self, action: str) -> None:
         # Every browser request needs a non-simple header. No CORS access is granted.
         selector = self.headers.get('X-Skillstore-Session')
         if not selector or self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
             raise PermissionDenied('this action requires a same-origin browser request')
+        if self.manager:
+            if action == 'session':
+                raise managed.Failure(403)
+            rpc = self._read_rpc() if action == 'rpc' else None
+            expected, account = self.manager.enter(self, logout=action == 'logout')
+            if self.headers.get_all('X-Skillstore-Session') != [expected]:
+                raise managed.Failure(403)
+            if action == 'logout':
+                self.manager.logout(self)
+                self._send(200, {'ok': True})
+            else:
+                self._rpc(self.managed_actor(account), *rpc)
+            return
         prefix = self._browser_cookie_prefix()
         if action == 'session':
             digest = self._bearer_digest()
@@ -321,9 +345,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         from . import web
 
+        if self.web_ui and self.manager and self.path != '/v1/health':
+            try:
+                result = self.manager.enter(self)
+                if result is None:
+                    return
+                selector, account = result
+                self.managed_actor(account)
+            except managed.Failure as failure:
+                if self.path == '/' and failure.status == 401:
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html; charset=utf-8')
+                    self.send_header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                    self.wfile.write(b'<a href="/auth/manager/start">Sign in with Agent Manager</a>')
+                else:
+                    self._send(failure.status, {'ok': False, 'message': 'Manager access unavailable'})
+                return
         if self.web_ui and (asset := web.ASSETS.get(self.path)):
             filename, content_type = asset
             body = web.asset_bytes(filename)
+            if self.manager and content_type == 'text/html':
+                body = body.replace(b'<html ', f'<html data-manager="{selector}" '.encode(), 1)
             self.send_response(200)
             self.send_header("Content-Type", content_type + "; charset=utf-8")
             if content_type == "text/html":
@@ -349,9 +393,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise NotFound("use POST /v1/rpc")
             method, params = self._read_rpc()
             actor = self._actor()
+            if self.manager and (not actor or actor['kind'] not in ('agent', 'service')
+                                 or any(key in self.headers for key in ('Origin', 'Sec-Fetch-Site', 'Cookie'))):
+                raise PermissionDenied('machine credential required')
             if actor is None and self.require_token_for_read:
                 raise PermissionDenied("this store requires an access token")
             self._rpc(actor, method, params)
+        except managed.Failure as failure:
+            self._send(failure.status, {'ok': False, 'message': 'Manager access unavailable'})
         except SkillstoreError as exc:
             self._send(HTTP_STATUS.get(type(exc), 500), exc.to_dict())
         except Exception as exc:  # never leak a traceback to clients
@@ -391,7 +440,8 @@ class RegistryHTTPServer(ThreadingHTTPServer):
 
 
 def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False, web_ui: bool = True):
-    handler = type("BoundHandler", (Handler,), {"store": LocalStore(store_root), "require_token_for_read": require_token_for_read, "quiet": quiet,
+    store = LocalStore(store_root)
+    handler = type("BoundHandler", (Handler,), {"store": store, "manager": managed.load(store.root), "require_token_for_read": require_token_for_read, "quiet": quiet,
                                                "browser_sessions": {}, "browser_lock": Lock(), "library_lock": Lock(), "web_ui": web_ui})
     return RegistryHTTPServer((host, port), handler)
 

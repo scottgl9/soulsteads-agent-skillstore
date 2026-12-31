@@ -6,3 +6,7 @@ dist/
 build/
 *.egg-info/
 uv.lock.tmp
+
+# Host-private Manager identity profile
+manager-auth.json
+manager-auth.required

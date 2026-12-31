@@ -71,6 +71,8 @@ a skill in your browser before installing it into an agent.
 
 ## Guides
 
+[Use Agent Manager for managed sign-in](docs/manager-sign-in.md)
+
 - [Set up a shared registry](docs/usage.md#shared-registries)
 - [Browse skills in a browser](docs/usage.md#browse-the-registry-in-a-browser)
 - [Run a registry container or use API-only mode](docs/containers.md#api-only-mode)

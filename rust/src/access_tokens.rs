@@ -124,6 +124,25 @@ pub(crate) fn registered_agents(root: &Path) -> io::Result<std::collections::BTr
         .collect())
 }
 
+/// A managed subject maps to exactly one human role. Re-read on every RPC.
+pub(crate) fn managed_actor(root: &Path, account: &str) -> io::Result<Actor> {
+    let missing = || denied("expected exactly one human grant");
+    let directory = open_access(&open_root(root)?)?.ok_or_else(missing)?;
+    let mut roles = load(&directory)?
+        .into_values()
+        .filter(|e| e.kind == "human" && e.actor == account);
+    let entry = roles.next().ok_or_else(missing)?;
+    if roles.next().is_some() {
+        return Err(missing());
+    }
+    Ok(Actor {
+        actor: entry.actor,
+        kind: entry.kind,
+        authenticated: true,
+        tracked_operator: entry.tracked_operator,
+    })
+}
+
 /// Opaque lookup key, constructed only by parsing a bearer header. It is
 /// never accepted as a credential on the wire.
 #[derive(Clone)]
@@ -360,6 +379,32 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn managed_principal_requires_exactly_one_current_human_role() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let table = root.join("access/tokens.json");
+        let mut grants = serde_json::json!({});
+        for (name, kind, operator) in [
+            ("machine", "agent", false),
+            ("first", "human", true),
+            ("second", "human", false),
+        ] {
+            grants[digest(name)] = serde_json::json!({
+                "actor":"alex","kind":kind,"created_at":"2026-12-16T00:00:00Z","tracked_operator":operator
+            });
+            fs::write(&table, serde_json::to_vec(&grants).unwrap()).unwrap();
+            let actor = managed_actor(root, "alex");
+            if operator {
+                assert!(actor.unwrap().tracked_operator);
+            } else {
+                assert!(actor.is_err());
+            }
+        }
+        revoke(root, "alex").unwrap();
+        assert!(managed_actor(root, "alex").is_err());
     }
 
     #[test]

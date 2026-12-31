@@ -1550,7 +1550,7 @@ def rust_prepared_python_recovery(driver: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="skillstore-rust-python-handoff-") as temp:
         base = Path(temp)
         root = base / "registry"
-        registry = LocalStore.init(root, ["reviewer"])
+        LocalStore.init(root, ["reviewer"])
         archive = base / "archive.tar.gz"
         archive.write_bytes(package.pack(files))
         invalid = base / "invalid.tar.gz"

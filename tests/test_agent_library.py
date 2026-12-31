@@ -178,7 +178,8 @@ def test_browser_can_reach_all_tracked_pages(browser_library):
         expect(skills.last).to_have_text('skill-200')
         expect(more_skills).to_have_count(0)
 
-        card = page.locator('article').filter(has=page.get_by_role('heading', name='skill-000', exact=True))
+        card = page.locator('#view article[data-name="skill-000"]')
+        expect(card.get_by_role('heading', level=3)).to_have_text('skill-000')
         card.get_by_role('button', name='Show revisions').click()
         revisions = card.get_by_role('heading', level=4)
         expect(revisions).to_have_count(200)

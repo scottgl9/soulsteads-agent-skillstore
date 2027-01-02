@@ -1,13 +1,14 @@
 """Profile safety and role changes for managed Skillstore dashboards."""
 import json
 import secrets
+import socket
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from skillstore import managed
-from skillstore.server import Handler, add_token, revoke_tokens
+from skillstore.server import Handler, add_token, make_server, revoke_tokens
 from skillstore.store import LocalStore
 
 
@@ -73,3 +74,36 @@ def test_introspection_requires_pinned_issuer_audience_team_and_expiry(profile, 
         with pytest.raises(managed.Failure):
             client._resolve('test')
         claims[field] = previous
+
+
+def test_failed_bind_does_not_commit_managed_mode(profile):
+    path, _ = profile
+    root = LocalStore.init(path.parent / 'registry').root
+    path.rename(root / path.name)
+    marker = root / 'manager-auth.required'
+    with socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        with pytest.raises(OSError):
+            make_server(root, port=port)
+        assert not marker.exists()
+    with make_server(root, port=port) as server:
+        assert server.RequestHandlerClass.manager is not None
+        assert marker.exists()
+
+
+def test_invalid_profile_releases_listener(profile):
+    path, _ = profile
+    root = LocalStore.init(path.parent / 'registry').root
+    path = path.rename(root / path.name)
+    path.chmod(0o644)
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    with pytest.raises(ValueError) as failure:
+        make_server(root, port=port)
+    # Keep the traceback alive to catch reliance on garbage collection.
+    path.chmod(0o600)
+    with make_server(root, port=port):
+        assert failure.value is not None

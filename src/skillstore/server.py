@@ -441,9 +441,16 @@ class RegistryHTTPServer(ThreadingHTTPServer):
 
 def make_server(store_root: str, host: str = "127.0.0.1", port: int = 0, require_token_for_read: bool = False, quiet: bool = False, web_ui: bool = True):
     store = LocalStore(store_root)
-    handler = type("BoundHandler", (Handler,), {"store": store, "manager": managed.load(store.root), "require_token_for_read": require_token_for_read, "quiet": quiet,
+    handler = type("BoundHandler", (Handler,), {"store": store, "require_token_for_read": require_token_for_read, "quiet": quiet,
                                                "browser_sessions": {}, "browser_lock": Lock(), "library_lock": Lock(), "web_ui": web_ui})
-    return RegistryHTTPServer((host, port), handler)
+    # Loading a managed profile commits the required-mode marker on disk.
+    server = RegistryHTTPServer((host, port), handler)
+    try:
+        handler.manager = managed.load(store.root)
+    except BaseException:
+        server.server_close()
+        raise
+    return server
 
 
 def serve(store_root: str, host: str, port: int, require_token_for_read: bool = False, web_ui: bool = True) -> None:
